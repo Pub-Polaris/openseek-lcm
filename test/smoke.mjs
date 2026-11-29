@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-import { resolveConfig, resolveHomeDir } from '../lib/config.js';
+import { assertLocalStoreDir, resolveConfig, resolveHomeDir } from '../lib/config.js';
 import { SCHEMA_VERSION, openArchive, readMeta } from '../lib/db.js';
 import { isInjectedSourceKind } from '../lib/messages.js';
 import { compilePrivacy } from '../lib/privacy.js';
@@ -2627,6 +2627,22 @@ check('a session with no messages is reported without holding findings open', ()
   const source = fs.readFileSync(new URL('../lib/maintenance.js', import.meta.url), 'utf8');
   assert.equal(/findings\.push\(`session_without_messages/.test(source), false, 'no longer a finding');
   assert.equal(/sessions_without_messages=\$\{sessionsWithoutMessages\}/.test(source), true, 'still reported');
+});
+
+check('a UNC storeDir is refused before the archive is opened', () => {
+  // SQLite's locking is unreliable on SMB/NFS and the documented outcome is a
+  // corrupted database, so the one rule we can state exactly is: no UNC paths. It
+  // throws rather than falling back -- a silent fallback would keep writing to the
+  // archive the user thought they had moved.
+  assert.throws(() => resolveConfig({ storeDir: '\\\\nas\\share\\lcm' }, { homeDir: dir }), /UNC path/);
+  assert.throws(() => resolveConfig({ storeDir: '//nas/share/lcm' }, { homeDir: dir }), /UNC path/);
+  assert.equal(assertLocalStoreDir('G:/DSH/lcm-archive'), 'G:/DSH/lcm-archive');
+  assert.equal(resolveConfig({ storeDir: 'G:/DSH/lcm-archive' }, { homeDir: dir }).storeDir, 'G:/DSH/lcm-archive');
+  assert.equal(
+    resolveConfig({}, { homeDir: 'C:/tmp/h' }).storeDir,
+    path.join('C:/tmp/h', 'storages', 'dsh-plugin-lcm'),
+    'the default path is unaffected',
+  );
 });
 
 process.stdout.write(failures === 0 ? '\nall checks passed\n' : `\n${failures} check(s) failed\n`);

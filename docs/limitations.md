@@ -2,6 +2,7 @@
 
 按影响从大到小。
 
+- **归档目录必须在本地磁盘上。** `storeDir` 指向 UNC（`\\server\share` / `//server/share`）时插件会在 `resolveConfig` 阶段就拒绝并记录错误，而不是退回默认目录 —— 静默退回会让人以为库已经搬走，实际还在旧路径上写。SQLite 官方明确说明它在网络文件系统上的锁不可靠、**会损坏数据库**。可移除设备（U 盘 / USB 移动硬盘）没有做运行时探测：Windows 把它们报成和本地盘一样的 `DriveType=3`，误判会杀掉合法配置，这一点交给使用者自律。
 - **归档体积是实打实的。** 线上归档当前 45,022 条消息 → 数据库 375 MiB + WAL 21.8 MiB（合计 396.8 MiB）：schema 4 让每个 artifact 正文只在按内容寻址的 blob 里存一份，索引里只放预览；而把释放的页真正还回磁盘要靠 `lcm_compact apply=true`。大规模捕获之后请运行它，并用 `lcm_retention_report` 观察增长。
 - **摘要节点是摘要，不是替代品。** 一个 1,500 字符的根节点无法表示成千上万条消息；这棵树的意义在于导航到原文，这也是为什么 `lcm_expand includeRaw=true` 始终是最后手段。
 - **工具 schema 每次请求都在花提示词 token**，只要 `tools.enabled` 为真。

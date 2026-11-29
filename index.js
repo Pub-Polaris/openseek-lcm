@@ -153,8 +153,19 @@ export function makeNoteFailure({ getLogger, getStore, failures }) {
  * @param {Record<string, unknown>} config the row's `config` block
  */
 export function apply(ctx, config) {
-  const resolved = resolveConfig(config, { homeDir: resolveHomeDir() });
   const logger = deriveLogger(ctx);
+
+  // A rejected config must not take the plugin down with it. `resolveConfig` throws
+  // on a UNC `storeDir` (SQLite corrupts databases on network filesystems), and this
+  // call used to sit outside the archive's try/catch -- so the throw would escape
+  // apply() and the whole plugin would fail to load instead of reporting the problem.
+  let resolved;
+  try {
+    resolved = resolveConfig(config, { homeDir: resolveHomeDir() });
+  } catch (error) {
+    logger.error?.(`[lcm] configuration rejected: ${error?.message ?? error}`);
+    return;
+  }
 
   const store = new LcmStore({ config: resolved, logger });
   let storeError;
