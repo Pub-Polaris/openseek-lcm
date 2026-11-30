@@ -433,6 +433,25 @@ export function apply(ctx, config) {
         // Spread the decision so fields such as the request-series marker
         // survive; append rather than replace so the default decision's
         // runtime-context message is preserved.
+        //
+        // The injection is appended at the TAIL: everything the provider has
+        // already cached as a prefix stays byte-identical, so this block is the
+        // only uncached input and it is paid once per compaction, not per turn.
+        // Measurement rides the same path: an injection that is never followed by
+        // an `lcm_*` call is a pointer the model did not act on.
+        try {
+          const sections = plan.sections ?? {};
+          store.recordInjection(sessionId, {
+            seq: Number(surfaceMessages.at(-1)?.seq),
+            chars: typeof plan.message?.content === 'string' ? plan.message.content.length : 0,
+            pointer: sections.pointer === true,
+            backfill: Number(sections.backfillCount) || 0,
+            note: sections.note === true || plan.consumedResumeAt > 0,
+          });
+        } catch (error) {
+          noteFailure('record recall injection', error);
+        }
+
         return { ...decision, messages: [...messages, plan.message] };
       } catch (error) {
         noteFailure('automatic retrieval', error);

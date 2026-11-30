@@ -3,7 +3,7 @@
 三个零依赖套件，不需要真实 profile。需要 Node ≥ 22.5（`node:sqlite`）；Host 自带的运行时 Node 同样可用。
 
 ```powershell
-node test/smoke.mjs    # 60 项检查
+node test/smoke.mjs    # 87 项检查
 node test/recall.mjs   # 17 项检查
 node test/plugin.mjs   # 20 项检查
 ```
@@ -24,6 +24,21 @@ session_count=131       message_count=45022     summary_nodes=8858
 artifacts=13467         artifact_blobs=13395    orphan_blobs=283
 db_bytes=375 MiB        wal_bytes=21.8 MiB      total=396.8 MiB
 ```
+
+## 指针命中率（`recall_*` 四个读数）
+
+压缩后注入的指针到底有没有被用上，是可以数的，不必猜。`lcm_status` 给出：
+
+```
+recall_injections=N      recall_followed=M
+recall_hit_rate=M/N      recall_window_messages=200
+```
+
+口径：一次注入记为一次；注入之后 **200 条消息内**出现任意 `lcm_*` 工具调用，记为一次「跟进了」。工具名从 assistant 消息的 `tool-call` 块读（归档里没有独立的 tool-call 表）。
+
+**这是给改动做依据的读数，不是 KPI。** 命中率低说明指针没被读到/没被信；命中率高也不代表指针对 —— 模型可能本来就要搜。
+
+2026-11-30 首次装上时读数为 0：该版本之前没有任何注入被记录，历史不可追。往后每个压缩都会被计入。
 
 ## 清理归档的正确顺序
 

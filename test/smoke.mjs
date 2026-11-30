@@ -2645,5 +2645,58 @@ check('a UNC storeDir is refused before the archive is opened', () => {
   );
 });
 
+check('an injection is counted, and a follow-up tool call is what makes it a hit', () => {
+  // The pointer says where the removed span went; the open question is whether the
+  // model goes and looks. That is measurable only if the injection leaves a row
+  // behind -- this locks both halves: an injection with no follow-up is a miss, and
+  // an `lcm_*` call within the window turns it into a hit.
+  const injDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-injection-'));
+  const local = new LcmStore({ config: resolveConfig({ storeDir: injDir }, { homeDir: injDir }), logger });
+  local.init();
+  try {
+    const sessionId = 'session-smoke-injection';
+    local.recordInjection(sessionId, { seq: 0, chars: 140, pointer: true, backfill: 6, note: true });
+
+    const before = local.injectionStats();
+    assert.equal(before.injections, 1, 'the injection is recorded');
+    assert.equal(before.followed, 0, 'no tool call yet, so no hit');
+
+    local.capture(
+      { ...header, id: sessionId },
+      [
+        {
+          type: 'assistant/message',
+          seq: 1,
+          time: 1000,
+          data: {
+            // `assistant/message` wraps its payload in `data.message`; a bare
+            // `data` is skipped by `messageOfEvent` and the row never lands.
+            message: {
+              id: 'inj-a-1',
+              role: 'assistant',
+              // The name lives in the block, not in a side field: that is where the
+              // archive reads a call from, and copying it anywhere else would test a
+              // shape the runtime never produces.
+              content: [
+                { type: 'text', text: 'looking that up' },
+                { type: 'tool-call', id: 'c1', name: 'lcm_expand', arguments: '{}' },
+              ],
+              source: { kind: 'model' },
+            },
+          },
+        },
+      ],
+    );
+
+    const after = local.injectionStats();
+    assert.equal(after.injections, 1);
+    assert.equal(after.followed, 1, 'the lcm_expand call lands inside the window');
+    assert.equal(after.hitRate, 1);
+    assert.equal(after.byTool.lcm_expand, 1, 'the tool name is attributed');
+  } finally {
+    local.close?.();
+  }
+});
+
 process.stdout.write(failures === 0 ? '\nall checks passed\n' : `\n${failures} check(s) failed\n`);
 process.exit(failures === 0 ? 0 : 1);
