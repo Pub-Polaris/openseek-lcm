@@ -3,8 +3,8 @@
 // 结论见 docs/analysis-local-embeddings.md 第八节。
 // 基线测量：FTS-only 的 recall@k。不改代码，只调 store.grep，和 lcm_grep 工具同一条路径。
 import { readFileSync, writeFileSync } from "node:fs";
-import { LcmStore } from "file:///E:/工程文件/TiisuMahjong/openseek-lcm/lib/store.js";
-import { resolveConfig } from "file:///E:/工程文件/TiisuMahjong/openseek-lcm/lib/config.js";
+import { LcmStore } from "file:///E:/工程文件/openseek-lcm/lib/store.js";
+import { resolveConfig } from "file:///E:/工程文件/openseek-lcm/lib/config.js";
 
 const fixture = JSON.parse(readFileSync("./recall-fixture.json", "utf8"));
 
