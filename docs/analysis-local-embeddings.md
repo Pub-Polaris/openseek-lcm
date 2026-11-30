@@ -6,14 +6,21 @@
 
 ## 一、实测数字（本机，端点正在跑）
 
-| 项 | 实测 |
-|---|---|
-| 单条嵌入（热） | **15 ms** 中位（冷启动 56 ms） |
-| 批量 32 条（每条约 400 字符） | **211 ms → 151.7 条/秒** |
-| 批量 8 条 | 375 ms → 21.3 条/秒（**批量太小反而更慢**） |
-| 维度 | 768 |
+**必须预热再测。** 第一次测时把冷启动算进了 batch=8 那一档，得出「8 条只有 21 条/秒」的错误结论 —— 预热后复测（每档 3 次取最好）：
 
-推论：**批量是必须的。** 单条 15 ms 只够查询用；建索引必须凑批（≥32）。
+| 批量 | 最好耗时 | 条/秒 | 单条 |
+|---|---|---|---|
+| 1 | 23 ms | 43.5 | 23.0 ms |
+| 8 | 59 ms | 135.6 | 7.4 ms |
+| 16 | 108 ms | 148.1 | 6.8 ms |
+| 32 | 203 ms | **157.6** | 6.3 ms |
+| 64 | 408 ms | 156.9 | 6.4 ms |
+
+维度 768。**32 之后是平台期**，64 没有收益 —— 默认 32 是对的。
+
+查询用单条：**15–23 ms**（热）。冷启动单条约 56 ms，只在第一次调用出现。
+
+> 冷启动陷阱：模型服务第一次调用要加载权重（7.8 s 量级），任何「第一条之后就下结论」的基准都会把这一档算成灾难。**先跑 3 轮预热再计时。**
 
 ## 二、两种规模，差 8 倍
 
@@ -21,7 +28,7 @@
 
 | 方案 | 向量存储（fp32 / int8） | 建索引耗时 | 模型换掉后重建 |
 |---|---|---|---|
-| 消息全量 | **219 MB / 55 MB** | ≈ **8.3 分钟** | 8.3 分钟 |
+| 消息全量 | **219 MB / 55 MB** | ≈ **7.9 分钟** | 7.9 分钟 |
 | **仅摘要节点** | **43 MB / 11 MB** | ≈ **1.6 分钟** | 1.6 分钟 |
 
 现有 `lcm.db` 是 574 MB。**全量嵌入会让库涨到 ~630 MB（int8）到 ~790 MB（fp32）** —— 这和我们刚做完的 C 盘减负直接冲突。
@@ -65,23 +72,40 @@ recall@5   FTS-only        vs   FTS + 语义补位
 
 ## 五、对我们（插件）的具体影响
 
+### 5.0 两个来自交接文档的关键事实（2026-11-30，`reports/embedding-service-handover-20261130.md`）
+
+**① `model` 是回声，不是真相。** 本机 Unsloth 会把请求里的模型名原样回显 —— 实测传 `not-a-real-model`，响应也回它。所以：
+
+| 字段 | 可信度 | 用途 |
+|---|---|---|
+| `dim` | 可信（来自实际向量长度） | 维度校验 |
+| `model` | **不可信**（回声） | 不能当换模型的证据 |
+| `fingerprint()` | **可信**（对固定 canary 取向量再哈希） | **换模型的唯一判据** |
+
+我的第一版设计把 `model` 写进 `node_vectors` 当重建依据 —— **这是错的**，改存 `fingerprint`。
+
+**② 可选依赖不能写进 `inject`。** Cordis 语义里 `inject = ['embeddings']` 会让插件在服务缺失时**整体不激活**。我们要的是"服务没有就只用 FTS"，所以必须运行时 `ctx.get('embeddings')` 判空。
+
 ### 5.1 代码
 
 | 改动 | 内容 |
 |---|---|
-| 服务注入 | 可选依赖 `embeddings`：**拿不到就全功能降级**，不能让插件加载失败 |
-| schema v5 | 新表 `node_vectors(node_id, model, dim, vec BLOB, updated_at)` + 索引 |
-| 建索引 | 摘要节点写入后异步补向量；批量 ≥32；失败只记 warn，不阻塞归档 |
-| `lcm_grep` | 新增语义补位：FTS 命中的排前面，语义命中的**明确标注来源**（不能让模型以为那也是字面命中） |
-| `lcm_doctor` | 新增两条：`vector_rows_without_node`、`vector_model_mismatch`（模型/维度变了就是全量重建的信号） |
+| 服务获取 | **运行时 `ctx.get('embeddings')`**（不写进 `inject`）；拿不到就整体跳过语义，插件照常工作 |
+| 就绪判断 | 先用 `available()` 快速判空，不靠捕获异常做流程控制 |
+| schema v5 | 新表 `node_vectors(node_id, dim, fingerprint, vec BLOB, updated_at)` |
+| 建索引 | 摘要节点写入后异步补向量；批量 32；失败只记 warn，不阻塞归档 |
+| `lcm_grep` | 语义补位：FTS 命中的排前面，语义命中的**明确标注来源**（不能让模型以为那也是字面命中） |
+| `lcm_doctor` | 两条：`vector_rows_without_node`、`vector_fingerprint_mismatch`（指纹变了 = 全量重建的信号） |
 
 ### 5.2 失效路径（按硬规则 12，新增行为必须配失败路径）
 
 | 失效 | 行为 |
 |---|---|
-| 端点没起（Unsloth 不是常驻服务） | 跳过语义路径，只走 FTS，记一行 warn；**检索不能因此变慢或报错** |
+| 服务未注册（对方没装/没启用） | `ctx.get` 返回空，跳过语义，**不报错** |
+| 服务未启用或端点没起 | `available()` 为 false / 抛 `EmbeddingUnavailable` → 只走 FTS，记一行 warn |
 | 批量超时 | 降批到 8，再失败就本次跳过 |
-| 模型/维度变化 | `doctor` 报 `vector_model_mismatch`，要求重建；重建期间仍可用 FTS |
+| 维度不符（`EmbeddingDimensionMismatch`） | 报给体检，要求重建；重建期间仍可用 FTS |
+| 指纹变化（端点悄悄换了模型） | `doctor` 报 `vector_fingerprint_mismatch` |
 | 向量表缺失/损坏 | 视为"未建索引"，不影响既有检索 |
 
 ### 5.3 配置（默认关）
@@ -92,11 +116,10 @@ recall@5   FTS-only        vs   FTS + 语义补位
     storeDir: 'G:\DSH\lcm-archive'
     embeddings:
       enabled: false          # 默认关：不联网、不占 CPU、行为与今天完全一致
-      service: embeddings     # Cordis 服务名
-      model: embeddinggemma-2
-      dim: 768
-      target: summaries       # summaries | messages（后者 8 倍开销，不建议）
-      batchSize: 32
+      service: embeddings     # Cordis 服务名，运行时 ctx.get 取
+      dim: 768                # 校验用；服务返回的 model 是回声，不作判据
+      target: summaries       # summaries | messages（后者约 8 倍开销，不建议）
+      batchSize: 32           # 实测 32 之后是平台期，64 无收益
       minSimilarity: 0.35
 ```
 
