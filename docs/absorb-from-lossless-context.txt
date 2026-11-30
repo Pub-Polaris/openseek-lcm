@@ -14,7 +14,7 @@ openseek-lcm —— 从 dsh-lossless-context 可吸收的东西（plain text tod
     要做：查询逻辑可参考她 tools/resume-pack.mjs（5.9 KB）；
           落成工具还是 /lcm 子命令待定。
     注意：她的默认库路径写死 ~/.dsh/storages/dsh-plugin-lcm/lcm.db，
-          我们已迁到 G:\DSH\lcm-archive，实现时走 storeDir 配置，不要照抄。
+          我们的归档已迁到别的盘，实现时走 storeDir 配置，不要照抄路径。
 
 
 二、值得但可缓
