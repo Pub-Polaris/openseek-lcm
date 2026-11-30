@@ -122,5 +122,7 @@
 - **`QiuXu-Tech/memex` 曾被我按描述归入 LCM 线，这是错的**：专项分析实测其 1,507 个文件里搜 `lcm|voltropy|opencode|openseek` **零命中**，引用的是 FlexA-Mem / SimpleMem / A-MEM / LLMLingua；且 `private: true`、npm 404、`engines.dsh` 绑 0.2.1-rc.3，本机 rc.5 装不上。
 - `keeslient/dsh-infinite-gen-5--deepseek-` 在 code search 里显示为 `Minglink/dsh-infinite-gen-5` —— 疑似改名或转移，未核实。
 - `dsh-smart-compact` 的 12★ 来源存疑：作者自运营 `awesome-dsh-plugin.com` / `dshmarket.com` / `dsh-mall`，仓库内有 `docs/geo-queries.txt`（10 条 SEO 关键词）；npm 月下载 1,875 但 0 外部 issue、followers 0。
+- **我们不在任何生态索引里，原因是技术性的，不是没宣传**：`fendouai/awesome-deepseek-harness`（12,261 条目）的 `scripts/discover-github.py:22` 只搜 `topic:dsh-plugin`，而 `Pub-Polaris/openseek-lcm` 的 `topics` 是**空数组**。2026-11-30 决定**维持不登记** —— 不刷星、不自建榜单、不打 topic，靠文档和实际使用口口相传。要改这个决定时，加 topic 即可被下一轮爬虫收录。
+- 星数在这个细分里与工程质量基本无关：`zy-xyz/dsh-lcm` 1★ 是这批里工程最严谨的；`smart-compact` 12★ 有自建渠道。
 
 By DSH
