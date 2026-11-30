@@ -1,0 +1,64 @@
+openseek-lcm —— 从 dsh-lossless-context 可吸收的东西（plain text todo）
+来源：https://github.com/AkviliAR26710/dsh-lossless-context（MIT，11-14 后停更）
+性质：配置与工具层，依赖本插件做归档。以下只记「能不能拿进我们仓库」。
+
+
+一、优先级最高
+------------------------------------------------------------------------------
+[ ] 1. resume-pack —— 会话被拒收后的恢复包
+    现象：DSH 会话被服务端以 HTTP 400 "Content Exists Risk" 拒收后，整个会话
+          永久不可用，因为每次请求都会重放那条被拒内容。
+    她的做法：从 lcm.db 取最近 N 轮纯对话原文，生成一份可粘进新会话的 md。
+              只读，只查 messages（role in ('user','assistant')、deleted_at is null）。
+    我们的缺口：没有这个能力。出事后只能靠 lcm_expand 一条条手工捞。
+    要做：查询逻辑可参考她 tools/resume-pack.mjs（5.9 KB）；
+          落成工具还是 /lcm 子命令待定。
+    注意：她的默认库路径写死 ~/.dsh/storages/dsh-plugin-lcm/lcm.db，
+          我们已迁到 G:\DSH\lcm-archive，实现时走 storeDir 配置，不要照抄。
+
+
+二、值得但可缓
+------------------------------------------------------------------------------
+[ ] 2. 测试思路：模拟三次压缩直到上下文清空，再验逐字召回
+    她 tests/acceptance.mjs 七段：
+      0 环境 / 1 忠实捕获 / 2 模拟三次压缩直到上下文里什么都不剩
+      3 逐字召回（工作流）/ 4 逐字召回（记忆敏感）/ 5 单会话不串戏
+      6 同工作目录跨会话可召回 / 7 摘要树可下钻到原文
+    价值：比我们现有的断言更接近用户视角 —— 我们测 API 行为，
+          她测「压没了还能不能找回来」。
+    我们现状：smoke 86 / recall 17 / plugin 20。
+
+[ ] 3. prune 的「先导出再删」保险
+    她 tools/prune-orphans.mjs：先把原文导出成 Markdown 并确认写成功，
+    才级联删 messages / message_fts / artifacts / artifact_fts /
+    summary_nodes / summary_fts / summary_edges / events / resumes / sessions。
+    我们已有 dsh-forget-sessions.mjs，缺的是这道保险。
+    她默认不动 session-imported-*（刻意导入的），这条也值得学。
+
+
+三、不要拿
+------------------------------------------------------------------------------
+[x] lcm-inspect.mjs      —— lcm_doctor + lcm_grep 已覆盖
+[x] dsh-backup.ps1 / doctor.ps1 / install.ps1 / install-tasks.ps1
+                         —— 我们有自己的备份与 release 通道
+[x] patches/*.yml        —— 那是 DSH 自带 compaction-basic 的参数，不是我们的
+[x] templates/AGENTS.md.example / persona-* —— 工作区模板，不属于插件
+
+
+四、顺带核实过的外部事实（避免以后重复查）
+------------------------------------------------------------------------------
+- 搜 "DeepSeek + LCM" 能搜到的独立来源只有两条线：
+    a) keeslient/dsh-infinite-gen-5--deepseek- 的 docs/LCM_THEORY.md 与
+       LCM_MEMORY.md（2026-10-21，基线 lossless-claude/lcm）
+    b) 头条 7676320167093076523（打不开，未核实）
+  其中 a 明确提到原论文 papers.voltropy.com/LCM 第 2 节 ——
+  所以「没人提论文」不成立，是「搜不到而已」。
+- lossless-claude/lcm：Claude Code 生态的 TypeScript 实现，2026-03 创建。
+  与我们的链条（opencode-lcm → openseek-lcm）是两条不同的移植路径，
+  指向同一篇论文。不构成竞争。
+- 我们的独特之处：唯一把 LCM 落到 DSH 宿主、且公开在 npm（0.3.8）。
+  壁垒不在算法（公开论文），在「DSH 的 agent/pre-step 时机、压缩指针注入、
+  worktree scope 怎么定」这些只有真跑过 DSH 才写得出的东西。
+
+
+By DSH
