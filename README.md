@@ -100,6 +100,7 @@ profile 里那一行的 spec 决定跑哪种代码：`link:<仓库>` 是本地�
 | [docs/tools.md](docs/tools.md) | 19 个 `lcm_*` 工具 |
 | [docs/differences.md](docs/differences.md) | 与 opencode-lcm 的有意差异 |
 | [docs/mapping.md](docs/mapping.md) | OpenCode 扩展点 → Harness 的对等物 |
+| [ROADMAP.md](ROADMAP.md) | 下一步计划、不做什么、验收标准 |
 | [docs/verification.md](docs/verification.md) | 三个套件、线上读数、清理顺序 |
 | [docs/limitations.md](docs/limitations.md) | 已知限制 |
 | [docs/upstream-9713.md](docs/upstream-9713.md) | 预留：一个对话一个目录 |
