@@ -1,0 +1,126 @@
+{
+ "samples": 29,
+ "recallAt1": 0.034,
+ "recallAt5": 0.069,
+ "recallAt10": 0.138,
+ "mrr": 0.061,
+ "misses": 25,
+ "rows": [
+  {
+   "rank": null,
+   "query": "why is the installer so large — debug symbol files"
+  },
+  {
+   "rank": null,
+   "query": "doc comment references a type that does not exist, compiler "
+  },
+  {
+   "rank": null,
+   "query": "test project does not enable implicit usings, add the import"
+  },
+  {
+   "rank": null,
+   "query": "model dimensions changed but the init still uses the old min"
+  },
+  {
+   "rank": 1,
+   "query": "把游戏做成不修改原文件、用脚本加载扩展的方式，然后收尾"
+  },
+  {
+   "rank": null,
+   "query": "add the four honour tile names to the English locale file"
+  },
+  {
+   "rank": null,
+   "query": "user says that is enough for now, will ask the developer for"
+  },
+  {
+   "rank": null,
+   "query": "the vendored package directory is empty, the real code sits "
+  },
+  {
+   "rank": null,
+   "query": "recorder test failed because the directory was empty and the"
+  },
+  {
+   "rank": null,
+   "query": "the field was never declared because the replacement wrote l"
+  },
+  {
+   "rank": null,
+   "query": "discard the cached instance once the reload succeeds"
+  },
+  {
+   "rank": 10,
+   "query": "假玩家生成进世界，真玩家还打了招呼"
+  },
+  {
+   "rank": null,
+   "query": "check whether the file watcher actually watches the config f"
+  },
+  {
+   "rank": null,
+   "query": "private chat stopped replying, read the logs instead of gues"
+  },
+  {
+   "rank": null,
+   "query": "accept the licence and privacy terms before starting the bot"
+  },
+  {
+   "rank": null,
+   "query": "compare inference speed across precisions on the integrated "
+  },
+  {
+   "rank": 2,
+   "query": "moving symlinks across drives needs a privilege we do not ho"
+  },
+  {
+   "rank": null,
+   "query": "the bot process is not running, that is why messages go unan"
+  },
+  {
+   "rank": null,
+   "query": "post the same write-up in two places upstream"
+  },
+  {
+   "rank": null,
+   "query": "shared root holding common files, one subdirectory per conve"
+  },
+  {
+   "rank": null,
+   "query": "inline script broke on quotes, move it into a script file"
+  },
+  {
+   "rank": null,
+   "query": "split the big rules file into an index plus topic files to s"
+  },
+  {
+   "rank": null,
+   "query": "同一段文字在不同长度单位下的算法差异"
+  },
+  {
+   "rank": null,
+   "query": "把两条踩坑经验写进技能库"
+  },
+  {
+   "rank": null,
+   "query": "verify the hand strings for the pre-win tenpai state"
+  },
+  {
+   "rank": null,
+   "query": "what the water moon pattern is made of"
+  },
+  {
+   "rank": null,
+   "query": "核对更新日志的插入位置并清掉临时文件"
+  },
+  {
+   "rank": null,
+   "query": "add a step to the test runner that checks the skin is wired"
+  },
+  {
+   "rank": 6,
+   "query": "the all-terminals predicate returns the wrong result"
+  }
+ ]
+}
