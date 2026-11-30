@@ -106,6 +106,12 @@ profile 里那一行的 spec 决定跑哪种代码：`link:<仓库>` 是本地�
 
 文档目前只有中文。
 
+## 相关项目
+
+[dsh-lossless-context](https://github.com/AkviliAR26710/dsh-lossless-context)（MIT）—— 配置与工具层，**依赖本插件**做归档。它补的是压缩这一侧：DSH 自带 `compaction-basic` 的触发水位、`tool-result-pruner` 的截断阈值，加安装器、备份和查库脚本。与本项目无隶属关系。
+
+分工：本插件把每条消息逐字存住、负责找回；它决定窗口什么时候压、压完还剩多少逐字尾部。本项目的 lone surrogate 缺陷（0.3.2-r2 修复）由该项目的作者报出。
+
 ## 许可
 
 MIT —— 见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。
