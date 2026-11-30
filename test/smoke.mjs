@@ -27,6 +27,7 @@ import { runMaintenance } from '../lib/maintenance.js';
 import { indexCanRepresentRun } from '../lib/text.js';
 import { LcmStore } from '../lib/store.js';
 import { buildTools } from '../lib/tools.js';
+import { cosine, cosineStored, fingerprintOf, packVector, unpackVector } from '../lib/vectors.js';
 import { buildFtsQuery, buildSnippet, explodeForIndex, gramsOf, hashContent, headTail, runsOf, truncate, unindexableRuns } from '../lib/text.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-smoke-'));
@@ -2793,6 +2794,33 @@ check('a term that only exists inside an artifact body is still findable', () =>
   } finally {
     off.close?.();
   }
+});
+
+check('quantised vectors keep direction, and identity ignores the model name', () => {
+  // The summary tree will store 14.8k vectors. Float32 would be 43 MB, int8 is
+  // 11 MB, so the arithmetic has to survive quantisation -- and the identity of a
+  // vector set must not depend on a name the endpoint merely echoes back.
+  const original = [0.5, -0.25, 0.125, 0.9];
+  const packed = packVector(original);
+  const restored = unpackVector(packed);
+  const worst = Math.max(...original.map((value, index) => Math.abs(value - restored[index])));
+  assert.ok(worst < 0.01, `quantisation error stays under 1% of the range (got ${worst})`);
+  assert.ok(Math.abs(cosine(original, original) - 1) < 1e-6, 'a vector is parallel to itself');
+  assert.ok(Math.abs(cosine(original, original) - cosineStored(original, packed)) < 1e-3, 'stored cosine agrees');
+  assert.equal(cosine([0, 0, 0, 0], original), 0, 'a zero vector has no direction');
+  assert.equal(cosineStored(original, packVector([0, 0, 0, 0])), 0, 'so does a stored zero vector');
+
+  const other = [0.9, 0.1, -0.2, 0.3];
+  assert.equal(
+    fingerprintOf({ model: 'a', dim: 4, canaryVector: original }),
+    fingerprintOf({ model: 'b', dim: 4, canaryVector: original }),
+    'the echoed model name is not identity',
+  );
+  assert.notEqual(
+    fingerprintOf({ dim: 4, canaryVector: original }),
+    fingerprintOf({ dim: 4, canaryVector: other }),
+    'different output means a different fingerprint',
+  );
 });
 
 process.stdout.write(failures === 0 ? '\nall checks passed\n' : `\n${failures} check(s) failed\n`);

@@ -3,10 +3,15 @@
 // 结论见 docs/analysis-local-embeddings.md 第八节。
 // 基线测量：FTS-only 的 recall@k。不改代码，只调 store.grep，和 lcm_grep 工具同一条路径。
 import { readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+// 相对本文件解析，别依赖 CWD：从仓库根或别处调用都要能跑。
+const HERE = dirname(fileURLToPath(import.meta.url));
 import { LcmStore } from "file:///E:/工程文件/openseek-lcm/lib/store.js";
 import { resolveConfig } from "file:///E:/工程文件/openseek-lcm/lib/config.js";
 
-const fixture = JSON.parse(readFileSync("./recall-fixture.json", "utf8"));
+const fixture = JSON.parse(readFileSync(join(HERE, "recall-fixture.json"), "utf8"));
 
 // 为每个样本手写的「看意思不看词」查询。语言跟随目标消息，避免用语言差异污染结果。
 const queries = {
@@ -73,7 +78,7 @@ const report = {
   misses: valid.filter((r) => typeof r.rank !== "number").length,
   rows: valid.map((r) => ({ rank: r.rank, query: r.query.slice(0, 60) })),
 };
-writeFileSync("./recall-baseline.json", JSON.stringify(report, null, 1), "utf8");
+writeFileSync(join(HERE, "recall-baseline.json"), JSON.stringify(report, null, 1), "utf8");
 console.log(`样本 ${report.samples}  recall@1=${report.recallAt1}  recall@5=${report.recallAt5}  recall@10=${report.recallAt10}  MRR=${report.mrr}`);
 console.log("\n命中情况：");
 for (const r of report.rows) console.log(`  ${r.rank === null ? "MISS" : "#" + r.rank}  ${r.query}`);
