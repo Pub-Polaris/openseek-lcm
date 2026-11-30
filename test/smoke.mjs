@@ -2824,5 +2824,88 @@ check('quantised vectors keep direction, and identity ignores the model name', (
   );
 });
 
+check('semantic hits are appended to lexical ones, never substituted for them', async () => {
+  // The point of the whole vector layer: a paraphrase that matches no words must
+  // still return something, and a query that does match words must not lose them.
+  const dir = makeTempDir('dsh-lcm-semantic-');
+  const local = new LcmStore({
+    config: resolveConfig({ storeDir: dir, embeddings: { enabled: true, minSimilarity: 0.2 } }, { homeDir: dir }),
+    logger,
+  });
+  local.init();
+  try {
+    const events = [];
+    for (let index = 0; index < 24; index += 1) {
+      events.push({
+        type: 'user/message',
+        seq: index * 2,
+        time: 1000 + index,
+        data: {
+          id: `sem-u${index}`,
+          role: 'user',
+          content: [{ type: 'text', text: index === 5 ? '内存爆掉那次是怎么修的' : `普通消息 ${index}` }],
+          source: { kind: 'user' },
+        },
+      });
+      events.push({
+        type: 'assistant/message',
+        seq: index * 2 + 1,
+        time: 1001 + index,
+        data: {
+          message: {
+            id: `sem-a${index}`,
+            role: 'assistant',
+            content: [{ type: 'text', text: `回复 ${index}` }],
+            source: { kind: 'model' },
+          },
+        },
+      });
+    }
+    local.capture({ ...header, id: 'session-semantic' }, events);
+    local.buildSummaries('session-semantic');
+    const nodes = local.all('SELECT node_id, session_id, summary_text FROM summary_nodes');
+    assert.ok(nodes.length > 0, 'the tree was built');
+
+    // A stand-in embedder: direction depends only on whether the text talks about
+    // the incident, which is exactly what a real model would capture here.
+    const embed = (text) => {
+      const vector = new Float32Array(8);
+      if (/内存|爆|修/.test(text)) {
+        vector[0] = 1;
+        vector[1] = 0.5;
+      } else {
+        vector[5] = 1;
+      }
+      return vector;
+    };
+    const fingerprint = fingerprintOf({ dim: 8, canaryVector: embed('canary') });
+    local.upsertNodeVectors(
+      nodes.map((node) => ({ nodeId: node.node_id, sessionId: node.session_id, ...packVector(embed(String(node.summary_text))) })),
+      fingerprint,
+    );
+    const stats = local.vectorStats();
+    assert.equal(stats.rows, nodes.length, 'one vector per node');
+
+    const queryVec = embed('服务器内存爆了怎么办');
+    const semantic = { queryVec, fingerprint, limit: 5, minSimilarity: 0.2 };
+
+    // No lexical overlap at all: only the semantic path can answer.
+    const paraphrase = local.grep({ query: 'zzz-nothing-matches-this', sessionId: 'session-semantic', scope: 'session', limit: 5, semantic });
+    assert.ok(Array.isArray(paraphrase), 'grep answers with results, not an advisory');
+    assert.ok(paraphrase.length > 0, 'a paraphrase with zero lexical hits still returns nodes');
+    assert.equal(paraphrase[0].via, 'semantic', 'and says where it came from');
+
+    // A literal query must keep its own result even with semantic enabled.
+    const literal = local.grep({ query: '普通消息', sessionId: 'session-semantic', scope: 'session', limit: 5, semantic });
+    assert.ok(Array.isArray(literal));
+    assert.ok(
+      literal.some((row) => row.via !== 'semantic'),
+      'lexical hits survive the merge',
+    );
+  } finally {
+    local.close?.();
+  }
+});
+
 process.stdout.write(failures === 0 ? '\nall checks passed\n' : `\n${failures} check(s) failed\n`);
 process.exit(failures === 0 ? 0 : 1);

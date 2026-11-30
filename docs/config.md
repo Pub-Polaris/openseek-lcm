@@ -38,4 +38,9 @@
 | `privacy.redactCredentials` | `true` | 额外套用内置的凭据形状（`sk-…`、`gh?__…`、JWT、`password: …`）。归档比会话活得久，落在里面的 token 会被再次召回，所以默认开。 |
 | `source.allowModeSwitch` | `true` | 设置页那条路由是否允许切换/重装。置 `false` 只能看。 |
 | `source.allowUnmerged` | `false` | 允许安装**未合并进 main** 的分支头。默认只认已合并的提交；打开等于接受供应链风险。 |
+| `embeddings.enabled` | `false` | 摘要树的语义补位。默认关：拿不到嵌入服务时行为与今天完全一致。 |
+| `embeddings.service` | `embeddings` | 提供 `embed()` 的 Cordis 服务名。运行时 `ctx.get()` 取，不写进 `inject`（否则服务缺失会让插件整体不加载）。 |
+| `embeddings.dim` | `768` | 与向量行匹配用；`model` 名是回声，不作判据。 |
+| `embeddings.minSimilarity` | `0.35` | 低于此余弦值的候选丢弃。 |
+| `embeddings.maxSemanticCandidates` | `20` | 每次查询最多并入多少条语义候选。 |
 | `search.artifactFallback` | `auto` | 正文被外移成 artifact 的消息怎么搜。`auto`：索引路径候选少于 3 条时直接扫 blob 正文（本机实测 145 ms / 77.7 M 字符），命中标注 `via=artifact-body`；`always`：每次搜索都扫；`off`：只搜索引。 |

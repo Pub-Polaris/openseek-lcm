@@ -3,7 +3,7 @@
 三个零依赖套件，不需要真实 profile。需要 Node ≥ 22.5（`node:sqlite`）；Host 自带的运行时 Node 同样可用。
 
 ```powershell
-node test/smoke.mjs    # 89 项检查
+node test/smoke.mjs    # 90 项检查
 node test/recall.mjs   # 17 项检查
 node test/plugin.mjs   # 20 项检查
 ```

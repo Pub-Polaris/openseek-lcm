@@ -39,6 +39,7 @@ import { join } from 'node:path';
 
 import { resolveConfig, resolveHomeDir } from './lib/config.js';
 import { buildLcmCommand } from './lib/commands.js';
+import { fingerprintOf, packVector } from './lib/vectors.js';
 import { runMaintenance } from './lib/maintenance.js';
 import { messageOfEvent } from './lib/messages.js';
 import { isInjectedMessage, planRecall, resolveStepAgent } from './lib/recall.js';
@@ -315,7 +316,88 @@ export function apply(ctx, config) {
 
   // Built once on the synchronous path; the same definitions back both the
   // system hint (names only) and the tool registration.
-  const toolDefinitions = storeError ? [] : buildTools({ store, ensureCaptured, config: resolved });
+  // Semantic retrieval bridge. Optional in every direction: the service may be
+  // absent, disabled, or down, and the lexical paths must not notice.
+  const embeddingsService =
+    typeof ctx.get === 'function' ? ctx.get(resolved.embeddings.service) : undefined;
+  const embeddingsUsable =
+    resolved.embeddings.enabled &&
+    embeddingsService !== undefined &&
+    typeof embeddingsService?.embed === 'function' &&
+    (typeof embeddingsService.available === 'function' ? embeddingsService.available() === true : true);
+
+  let fingerprintPromise;
+  let lastFingerprint = 'unknown';
+  /** Identity of the current embedding set, derived from a canary vector. */
+  function semanticFingerprint() {
+    if (!fingerprintPromise) {
+      fingerprintPromise = (async () => {
+        const canary = embeddingsService.embedOne
+          ? await embeddingsService.embedOne('lcm fingerprint canary')
+          : (await embeddingsService.embed(['lcm fingerprint canary']))[0];
+        return fingerprintOf({ dim: canary.length, canaryVector: canary });
+      })().catch(() => 'unknown');
+    }
+    return fingerprintPromise;
+  }
+
+  const semantic = {
+    available: () => embeddingsUsable,
+    // The tool calls this at query time; by then the backfill has resolved it.
+    fingerprint: () => lastFingerprint,
+    embedQuery: async (text) => {
+      const [vector] = await embeddingsService.embed([String(text).slice(0, 1200)]);
+      return vector;
+    },
+  };
+
+  // Backfill vectors for the summary tree in the background. It must never block
+  // apply() and must never break retrieval: every failure returns quietly, because
+  // semantic search is an aid and the lexical paths keep working without it.
+  if (embeddingsUsable && !storeError) {
+    ctx.effect(() => {
+      let cancelled = false;
+      (async () => {
+        const fingerprint = await semanticFingerprint();
+        if (fingerprint === 'unknown' || cancelled) return;
+        lastFingerprint = fingerprint;
+        logger.info?.(`[lcm] semantic set ${fingerprint}`);
+        for (;;) {
+          if (cancelled) return;
+          let batch;
+          try {
+            batch = store.summaryNodesNeedingVectors(fingerprint, resolved.embeddings.batchSize);
+          } catch {
+            return;
+          }
+          if (!Array.isArray(batch) || batch.length === 0) return;
+          let vectors;
+          try {
+            vectors = await embeddingsService.embed(batch.map((node) => String(node.text ?? '').slice(0, 1200)));
+          } catch {
+            return;
+          }
+          try {
+            store.upsertNodeVectors(
+              batch.map((node, index) => ({
+                nodeId: node.nodeId,
+                sessionId: node.sessionId,
+                ...packVector(vectors[index] ?? []),
+              })),
+              fingerprint,
+            );
+          } catch {
+            return;
+          }
+        }
+      })().catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }, 'lcm semantic backfill');
+  }
+
+  const toolDefinitions = storeError ? [] : buildTools({ store, ensureCaptured, config: resolved, semantic });
 
   // ------------------------------------------------------------------ effects
   // All registrations below run synchronously inside apply(); see the file
