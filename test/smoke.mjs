@@ -2698,5 +2698,102 @@ check('an injection is counted, and a follow-up tool call is what makes it a hit
   }
 });
 
+check('a term that only exists inside an artifact body is still findable', () => {
+  // 28% of the live archive has its body externalized: `messages.text` keeps a
+  // 220-char preview plus a placeholder, and `artifact_fts` indexes the preview
+  // only. A term past the preview therefore exists nowhere the indexed paths can
+  // see it, which is what the direct blob scan is for.
+  const body = '开头'.repeat(300) + ' ZEBRAFISHTOKEN ' + '结尾'.repeat(300);
+  const build = (fallback) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `dsh-lcm-body-${fallback}-`));
+    const local = new LcmStore({
+      config: resolveConfig({ storeDir: dir, search: { artifactFallback: fallback } }, { homeDir: dir }),
+      logger,
+    });
+    local.init();
+    local.capture(
+      { ...header, id: 'session-smoke-body' },
+      [
+        {
+          type: 'user/message',
+          seq: 0,
+          time: 1000,
+          data: {
+            id: 'body-u1',
+            role: 'user',
+            content: [{ type: 'text', text: body }],
+            source: { kind: 'user' },
+          },
+        },
+      ],
+    );
+    return local;
+  };
+
+  const auto = build('auto');
+  try {
+    const stored = auto.get("SELECT text FROM messages WHERE message_id = 'body-u1'");
+    assert.ok(!String(stored?.text).includes('ZEBRAFISHTOKEN'), 'the token is past the preview, so the row cannot hold it');
+
+    const found = auto.grep({ query: 'ZEBRAFISHTOKEN', sessionId: 'session-smoke-body', scope: 'session', limit: 5 });
+    assert.equal(Array.isArray(found), true, 'grep returns results, not an advisory string');
+    assert.equal(found.length, 1, 'exactly the owning message');
+    assert.equal(found[0].id, 'body-u1', 'the hit points at the message, not the artifact');
+    assert.equal(found[0].via, 'artifact-body', 'the caller can see this came from a body');
+    assert.equal(found[0].artifactID, 'body-u1:0', 'and can fetch that artifact');
+
+    // `_` is a single-character wildcard in LIKE, and it is also a legal character
+    // in the index's Latin runs (`pure_fully_terminal`). An unescaped underscore
+    // would make `ALPHA_BETA` match `ALPHAxBETA` too, so this locks the escape.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-underscore-'));
+    const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
+    local.init();
+    try {
+      const filler = (marker) => '开头'.repeat(300) + ' ' + marker + ' ' + '结尾'.repeat(300);
+      local.capture({ ...header, id: 'session-smoke-underscore' }, [
+        {
+          type: 'user/message',
+          seq: 0,
+          time: 1000,
+          data: {
+            id: 'under-1',
+            role: 'user',
+            content: [{ type: 'text', text: filler('ALPHA_BETA') }],
+            source: { kind: 'user' },
+          },
+        },
+        {
+          type: 'user/message',
+          seq: 1,
+          time: 2000,
+          data: {
+            id: 'under-2',
+            role: 'user',
+            content: [{ type: 'text', text: filler('ALPHAxBETA') }],
+            source: { kind: 'user' },
+          },
+        },
+      ]);
+      const exact = local.grep({ query: 'ALPHA_BETA', sessionId: 'session-smoke-underscore', scope: 'session', limit: 5 });
+      const ids = exact.map((row) => row.id);
+      assert.ok(ids.includes('under-1'), 'the literal underscore term is found');
+      assert.ok(!ids.includes('under-2'), 'the wildcard look-alike is not');
+    } finally {
+      local.close?.();
+    }
+  } finally {
+    auto.close?.();
+  }
+
+  const off = build('off');
+  try {
+    const found = off.grep({ query: 'ZEBRAFISHTOKEN', sessionId: 'session-smoke-body', scope: 'session', limit: 5 });
+    assert.equal(Array.isArray(found), true);
+    assert.equal(found.length, 0, 'off must not scan bodies');
+  } finally {
+    off.close?.();
+  }
+});
+
 process.stdout.write(failures === 0 ? '\nall checks passed\n' : `\n${failures} check(s) failed\n`);
 process.exit(failures === 0 ? 0 : 1);
