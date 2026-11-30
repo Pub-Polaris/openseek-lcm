@@ -2396,11 +2396,16 @@ await checkAsync('/lcm quick answers the three post-compaction questions', async
     const command = buildLcmCommand({ store: local, ensureCaptured: async () => {} });
     const result = await command.handler({ rawInput: 'quick', agent: { session: { id: sessionId } } });
     assert.equal(result.kind, 'success');
+    // The chain is the archive's reading order: counters, then what the session is
+    // about, then a search seeded from what the person last said, then the original
+    // words behind the best hit.
     assert.match(result.text, /messages\s+\d+ archived/, 'inventory');
-    assert.match(result.text, /this session/, 'this session');
     assert.match(result.text, /resume note/, 'resume note');
-    assert.match(result.text, /last messages/, 'the last thing said');
-    assert.match(result.text, /\/lcm grep/, 'where to go next');
+    assert.match(result.text, /search \(seeded from the last \d+ messages\)/, 'the search step');
+    assert.match(result.text, /query: /, 'the seed is shown, so a bad one is visible');
+    assert.match(result.text, /deeper: \/lcm expand/, 'where to go next');
+    // The seed must be the message a person wrote, never the harness wrapper.
+    assert.ok(!/query: Time sampled/.test(result.text), 'harness metadata is not a search seed');
   } finally {
     local.close();
   }
