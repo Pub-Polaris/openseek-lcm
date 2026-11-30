@@ -18,8 +18,9 @@ import path from 'node:path';
 import { apply, inject, makeNoteFailure, name } from '../index.js';
 import { SCHEMA_VERSION } from '../lib/db.js';
 import { resolveStepAgent } from '../lib/recall.js';
+import { makeTempDir, TEST_TMP_ROOT } from './helpers/temp.mjs';
 
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-plugin-'));
+const dir = makeTempDir('dsh-lcm-plugin-');
 let failures = 0;
 
 function check(label, fn) {
@@ -432,7 +433,7 @@ await checkAsync('recall never re-injects a message the model surface already ho
   // cannot say what the prompt already contains. Without the surface read, the
   // plugin re-injects what the model is already looking at.
   const host = createFakeHost();
-  const localDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-plugin-surface-'));
+  const localDir = makeTempDir('dsh-lcm-plugin-surface-');
   try {
     // freshTailMessages: 0 removes the other exclusion, so the only thing that can
     // keep this message out of the injection is the surface itself.
@@ -501,7 +502,7 @@ await checkAsync('a supplied scope agent is enough to produce an injection', asy
   );
 
   const host = createFakeHost();
-  const localDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-plugin-scope-'));
+  const localDir = makeTempDir('dsh-lcm-plugin-scope-');
   try {
     apply(host, { storeDir: localDir, freshTailMessages: 0, automaticRetrieval: { enabled: true } });
     const listener = host.host.listeners.find((entry) => entry.event === 'agent/pre-step').listener;

@@ -12,6 +12,8 @@ lcm.db*
 # Local overrides and scratch
 *.local.yml
 .lcm-work/
+# Test scratch: same drive as the checkout, never the system drive.
+.tmp/
 
 # Editor / OS noise
 .DS_Store

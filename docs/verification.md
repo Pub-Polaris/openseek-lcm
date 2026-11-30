@@ -40,6 +40,12 @@ recall_hit_rate=M/N      recall_window_messages=200
 
 2026-11-30 首次装上时读数为 0：该版本之前没有任何注入被记录，历史不可追。往后每个压缩都会被计入。
 
+## 测试往哪写
+
+临时数据库落在**仓库自己的盘**：默认 `<repo>/.tmp/`（已 gitignore），可用 `DSH_LCM_TEST_TMP` 覆盖。
+
+原先用 `os.tmpdir()`，也就是系统盘。实测 773 个目录、**50.4 MB** 积在 `C:\Users\<user>\AppData\Local\Temp` —— 而归档正是因为这个盘的寿命才迁走的。改完之后跑一轮，系统盘新增 0 个目录。
+
 ## 清理归档的正确顺序
 
 `lcm_doctor apply=true` 修派生层 → `lcm_pin_session` 固定必须保留的会话 → `lcm_retention_prune` 按阈值清掉陈旧会话 → `lcm_compact apply=true` 剪枝 + VACUUM。

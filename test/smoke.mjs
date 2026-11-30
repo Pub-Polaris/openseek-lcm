@@ -29,8 +29,9 @@ import { LcmStore } from '../lib/store.js';
 import { buildTools } from '../lib/tools.js';
 import { cosine, cosineStored, fingerprintOf, packVector, unpackVector } from '../lib/vectors.js';
 import { buildFtsQuery, buildSnippet, explodeForIndex, gramsOf, hashContent, headTail, runsOf, truncate, unindexableRuns } from '../lib/text.js';
+import { makeTempDir, TEST_TMP_ROOT } from './helpers/temp.mjs';
 
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-smoke-'));
+const dir = makeTempDir('dsh-lcm-smoke-');
 let failures = 0;
 
 function check(label, fn) {
@@ -335,7 +336,7 @@ check('oversized payload is externalized and redacted', () => {
  * archive the check runs against.
  */
 function tempStore(name, overrides = {}) {
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), `dsh-lcm-${name}-`));
+  const tempDir = makeTempDir(`dsh-lcm-${name}-`);
   const temp = new LcmStore({ config: resolveConfig({ storeDir: tempDir, ...overrides }, { homeDir: tempDir }), logger });
   temp.init();
   return { store: temp, dir: tempDir };
@@ -869,7 +870,7 @@ check('removedSpanTail restores the newest removed messages verbatim and bounds 
  * the working tree it is being run from.
  */
 await checkAsync('source reads the checkout and refuses unsafe switches', async () => {
-  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-source-'));
+  const repo = makeTempDir('dsh-lcm-source-');
   const git = (...args) =>
     execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
   git('init', '-q');
@@ -1028,7 +1029,7 @@ check('snapshot import is atomic, and blob gc never strands a reference', () => 
   // between leaves the target session emptied and the snapshot unwritten -- the
   // archive loses data *and* the import did not happen. This runs before the
   // retention checks, which prune the source session out of the archive.
-  const atomicDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-atomic-'));
+  const atomicDir = makeTempDir('dsh-lcm-atomic-');
   let target;
   try {
     // The source session carries artifacts, which is what the forced failure has
@@ -1357,7 +1358,7 @@ check('the snapshot tools refuse a path outside the archive directory', () => {
   // The path is a model-facing argument: writing the archive anywhere on disk, or
   // reading an arbitrary file and merging its "messages" into the archive, is what
   // the containment check exists to stop.
-  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-outside-'));
+  const outsideDir = makeTempDir('dsh-lcm-outside-');
   try {
     const outsideFile = path.join(outsideDir, 'elsewhere.json');
     const refusal = store.exportSnapshot({ filePath: outsideFile, sessionID: SESSION_ID, scope: 'session' });
@@ -1422,7 +1423,7 @@ check('snapshot export and import round-trip', () => {
 });
 
 check('a newer archive schema is refused before anything is dropped', () => {
-  const schemaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-schema-'));
+  const schemaDir = makeTempDir('dsh-lcm-schema-');
   try {
     const newerPath = path.join(schemaDir, 'newer.db');
     const newer = openArchive(newerPath);
@@ -1459,7 +1460,7 @@ check('opening an older archive migrates the inline bodies and rebuilds the inde
   // into the blob, clear the column, and rebuild the index from the preview --
   // otherwise an upgraded archive silently keeps the layout the bump exists to
   // remove.
-  const olderDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-older-schema-'));
+  const olderDir = makeTempDir('dsh-lcm-older-schema-');
   const olderPath = path.join(olderDir, 'lcm.db');
   try {
     const legacyBody = 'LEGACY-BODY-CONTENT that only the blob should hold';
@@ -1564,7 +1565,7 @@ check('a schema-3 archive with content_text NOT NULL is rebuilt before the bodie
   // alone, so `UPDATE artifacts SET content_text = NULL` throws "NOT NULL
   // constraint failed", the migration transaction rolls back, and every body stays
   // inline. Rebuilding the table is the only way through.
-  const legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-legacy-notnull-'));
+  const legacyDir = makeTempDir('dsh-lcm-legacy-notnull-');
   const legacyPath = path.join(legacyDir, 'lcm.db');
   const shared = 'LEGACY SHARED BODY that two artifacts point at';
   const unique = 'LEGACY UNIQUE BODY that carried no hash of its own';
@@ -1636,7 +1637,7 @@ check('a stamped schema version does not strand inline bodies: the migration ret
   // on the next start. Gating the migration on the version bump made that
   // permanent; the trigger has to be the archive's own contents, or the archive
   // stays stranded with every duplicate body and no way to retry.
-  const retryDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-retry-'));
+  const retryDir = makeTempDir('dsh-lcm-retry-');
   const retryPath = path.join(retryDir, 'lcm.db');
   const body = 'A BODY LEFT BEHIND BY A FAILED MIGRATION';
   const openStore = () => new LcmStore({ config: resolveConfig({ storeDir: retryDir }, { homeDir: retryDir }), logger });
@@ -1734,7 +1735,7 @@ await checkAsync("lcm_grep refuses scope 'all' unless the operator opts in", asy
 });
 
 check('a failed archive open closes its handle', () => {
-  const openDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-open-'));
+  const openDir = makeTempDir('dsh-lcm-open-');
   try {
     const notADatabase = path.join(openDir, 'not-a-database.txt');
     fs.writeFileSync(notADatabase, 'this is definitely not an SQLite database');
@@ -1780,7 +1781,7 @@ await checkAsync('an index left empty by a failed upgrade is rebuilt on the next
   // anything rebuilds, so a rebuild that throws there strands an empty index while
   // `upgraded` is already false. The recorded index version is what has to make the
   // next start retry; `ftsAvailable` cannot, because it resets with the process.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-index-'));
+  const dir = makeTempDir('dsh-lcm-index-');
   const open = () => new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
   const seedHeader = { ...header, id: 'session-smoke-index' };
   const seedEvents = [
@@ -1838,7 +1839,7 @@ await checkAsync('the index folds width, and single symbols are addressable', as
   assert.equal(indexCanRepresentRun('😀'), true, 'a single symbol is representable');
   assert.equal(indexCanRepresentRun('上'), false, 'a single Han character still needs a scan');
 
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-fold-'));
+  const dir = makeTempDir('dsh-lcm-fold-');
   const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
   local.init();
   try {
@@ -1870,7 +1871,7 @@ await checkAsync('the index folds width, and single symbols are addressable', as
 check('a credential is redacted before it reaches the archive', () => {
   // The shared store is closed by the "store closes cleanly" check above, so this
   // one owns a throwaway archive.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-redact-'));
+  const dir = makeTempDir('dsh-lcm-redact-');
   const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
   local.init();
   try {
@@ -1909,7 +1910,7 @@ check('the source payload never leaks a local path', () => {
 await checkAsync('an unmerged branch head cannot be installed', async () => {
   // The plugin runs with the user's privileges, so installing a commit that main
   // has never seen is arbitrary code execution. `checkInstallable` is that gate.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-supply-'));
+  const dir = makeTempDir('dsh-lcm-supply-');
   const bare = path.join(dir, 'remote.git');
   const work = path.join(dir, 'work');
   const git = (...args) => execFileSync('git', args, { cwd: work, stdio: 'pipe' }).toString();
@@ -1960,7 +1961,7 @@ await checkAsync('an unmerged branch head cannot be installed', async () => {
 });
 
 check('a zero grace period collects the batch it just stamped', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-grace-'));
+  const dir = makeTempDir('dsh-lcm-grace-');
   const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
   local.init();
   try {
@@ -1981,7 +1982,7 @@ check('a zero grace period collects the batch it just stamped', () => {
 });
 
 await checkAsync('the doctor marks a session whose log is gone, and spans describe without text', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-deleted-'));
+  const dir = makeTempDir('dsh-lcm-deleted-');
   const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
   local.init();
   try {
@@ -2029,7 +2030,7 @@ await checkAsync('the doctor marks a session whose log is gone, and spans descri
 await checkAsync('a fresh fork can search its parent by default', async () => {
   // `session` is the default scope, so a fork that captured nothing of its own used
   // to be able to find nothing at all -- even though its parent was right there.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-fork-'));
+  const dir = makeTempDir('dsh-lcm-fork-');
   const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
   local.init();
   try {
@@ -2085,7 +2086,7 @@ await checkAsync('a fresh fork can search its parent by default', async () => {
 await checkAsync('a file artifact is stored as a reference, and says so when it goes stale', async () => {
   // A tool that read a file already left that file on disk; copying its body into the
   // archive duplicates megabytes and the copy can only go stale.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-fileref-'));
+  const dir = makeTempDir('dsh-lcm-fileref-');
   const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
   local.init();
   const file = path.join(dir, 'big.txt');
@@ -2133,7 +2134,7 @@ await checkAsync('an unreadable sessions root marks nothing deleted', async () =
   // If the root cannot be listed, "absent from the listing" says nothing about the
   // sessions -- so the pass must decline rather than mark everything deleted. The
   // same guard covers a workspace directory that fails to list mid-pass.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-unreadable-'));
+  const dir = makeTempDir('dsh-lcm-unreadable-');
   const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
   local.init();
   try {
@@ -2167,7 +2168,7 @@ await checkAsync('an unreadable sessions root marks nothing deleted', async () =
 await checkAsync('a redacted body is never stored as a file reference', async () => {
   // A pointer reads the file, which still holds the original text; taking one for a
   // body that redaction rewrote would silently undo the redaction.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-redactref-'));
+  const dir = makeTempDir('dsh-lcm-redactref-');
   const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
   local.init();
   const file = path.join(dir, 'secret.txt');
@@ -2210,7 +2211,7 @@ await checkAsync('a plain doctor sees a raw-text index row that counts cannot', 
   // count matched, `MATCH` returned nothing, and nothing anywhere said so. Shape
   // sampling is what closes that hole -- and it is also what notices an upgrade that
   // changed the indexing rules while every old row stayed indexed the old way.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-reindex-'));
+  const dir = makeTempDir('dsh-lcm-reindex-');
   const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
   local.init();
   try {
@@ -2263,7 +2264,7 @@ await checkAsync('a plain doctor sees a raw-text index row that counts cannot', 
 await checkAsync('--reindex still forces a rebuild nothing else would', async () => {
   // The explicit switch has to keep working on an archive that looks perfectly
   // healthy: that is the only way to replace rows after the *rules* changed.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-force-'));
+  const dir = makeTempDir('dsh-lcm-force-');
   const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
   local.init();
   try {
@@ -2292,7 +2293,7 @@ await checkAsync('--reindex still forces a rebuild nothing else would', async ()
 await checkAsync('each branch row carries its own version and head', async () => {
   // A branch list that only names branches cannot say what is on them; the page
   // shows `name vX.Y.Z hash` so the choice is informed.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-heads-'));
+  const dir = makeTempDir('dsh-lcm-heads-');
   const bare = path.join(dir, 'remote.git');
   const work = path.join(dir, 'work');
   const git = (...args) => execFileSync('git', args, { cwd: work, stdio: 'pipe' }).toString();
@@ -2376,7 +2377,7 @@ await checkAsync('a GitHub install pins the commit, not the branch', async () =>
 });
 
 await checkAsync('/lcm quick answers the three post-compaction questions', async () => {
-  const quickDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-quick-'));
+  const quickDir = makeTempDir('dsh-lcm-quick-');
   const local = new LcmStore({ config: resolveConfig({ storeDir: quickDir }, { homeDir: quickDir }), logger });
   local.init();
   try {
@@ -2406,7 +2407,7 @@ await checkAsync('/lcm quick answers the three post-compaction questions', async
 });
 
 check('a maintenance preview never writes, and apply does', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-maint-'));
+  const dir = makeTempDir('dsh-lcm-maint-');
   const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
   local.init();
   try {
@@ -2435,7 +2436,7 @@ check('the archive bounds its WAL instead of keeping the high-water mark', () =>
   // A checkpoint resets the write position but leaves the file at its high-water
   // mark, so one big rebuild left a 414 MB WAL beside a 392 MB database and every
   // start paid to scan it. `journal_size_limit` is what makes it shrink.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-wal-'));
+  const dir = makeTempDir('dsh-lcm-wal-');
   const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
   local.init();
   try {
@@ -2447,7 +2448,7 @@ check('the archive bounds its WAL instead of keeping the high-water mark', () =>
 });
 
 check('recent messages come back oldest-first, newest last', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-recent-'));
+  const dir = makeTempDir('dsh-lcm-recent-');
   const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
   local.init();
   try {
@@ -2478,7 +2479,7 @@ await checkAsync('a directory without .git is reported, not mined for git errors
   // The plugin used to infer its checkout from its own install directory. An npm
   // install has no `.git`, so every git call failed and the page showed raw git
   // output as if it were a fact about the branch.
-  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-norepo-'));
+  const empty = makeTempDir('dsh-lcm-norepo-');
   try {
     assert.equal(looksLikeRepo(empty), false);
     assert.equal(looksLikeRepo(path.join(empty, 'missing')), false);
@@ -2524,7 +2525,7 @@ check('the index classes follow the runtime, not a table', () => {
 await checkAsync('the doctor samples rather than scans, and says how many it read', async () => {
   // The honest check is a full comparison; the affordable one is a sample. The
   // reported `sampled=` is what proves it stayed a sample.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-sampled-'));
+  const dir = makeTempDir('dsh-lcm-sampled-');
   const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
   local.init();
   try {
@@ -2555,7 +2556,7 @@ await checkAsync('the doctor samples rather than scans, and says how many it rea
 await checkAsync('characters newer than the runtime are counted, not guessed', async () => {
   // Anything this ICU can classify is indexed now, so the only text that can still
   // fall through is text newer than the runtime's Unicode data -- `\p{Cn}`.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-unknown-'));
+  const dir = makeTempDir('dsh-lcm-unknown-');
   const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
   local.init();
   try {
@@ -2589,7 +2590,7 @@ await checkAsync('doctor can actually repair a stale summary state', async () =>
   // node:sqlite fills the missing one with NULL instead of failing -- so the update
   // matched no rows, `changes` stayed 0, and `summary_state_stale` was reported on
   // every run and repaired on none.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-state-'));
+  const dir = makeTempDir('dsh-lcm-state-');
   const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
   local.init();
   try {
@@ -2651,7 +2652,7 @@ check('an injection is counted, and a follow-up tool call is what makes it a hit
   // model goes and looks. That is measurable only if the injection leaves a row
   // behind -- this locks both halves: an injection with no follow-up is a miss, and
   // an `lcm_*` call within the window turns it into a hit.
-  const injDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-injection-'));
+  const injDir = makeTempDir('dsh-lcm-injection-');
   const local = new LcmStore({ config: resolveConfig({ storeDir: injDir }, { homeDir: injDir }), logger });
   local.init();
   try {
@@ -2706,7 +2707,7 @@ check('a term that only exists inside an artifact body is still findable', () =>
   // see it, which is what the direct blob scan is for.
   const body = '开头'.repeat(300) + ' ZEBRAFISHTOKEN ' + '结尾'.repeat(300);
   const build = (fallback) => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `dsh-lcm-body-${fallback}-`));
+    const dir = makeTempDir(`dsh-lcm-body-${fallback}-`);
     const local = new LcmStore({
       config: resolveConfig({ storeDir: dir, search: { artifactFallback: fallback } }, { homeDir: dir }),
       logger,
@@ -2746,7 +2747,7 @@ check('a term that only exists inside an artifact body is still findable', () =>
     // `_` is a single-character wildcard in LIKE, and it is also a legal character
     // in the index's Latin runs (`pure_fully_terminal`). An unescaped underscore
     // would make `ALPHA_BETA` match `ALPHAxBETA` too, so this locks the escape.
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lcm-underscore-'));
+    const dir = makeTempDir('dsh-lcm-underscore-');
     const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
     local.init();
     try {
