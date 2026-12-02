@@ -10,7 +10,7 @@
 | `lcm_status` | 归档与配置清单。 |
 | `lcm_retrieval_debug` | **已弃用（Deprecated）**：上一次自动召回的诊断（分 scope、候选 vs 选中）。相似度召回默认关闭（`automaticRetrieval.enabled: false`），所以它通常只会答"还没跑过"；要看能挺过压缩的东西请用 `lcm_resume`。 |
 | `lcm_resume` | 某个会话的持久 resume note。 |
-| `lcm_grep` | 分域归档检索，支持 `offset` 翻页与 `summaryID` 子树限定。 |
+| `lcm_grep` | 分域归档检索，支持 `offset` 翻页与 `summaryID` 子树限定。每条结果带 `prov=verbatim|derived|preview`（来源保真，见 [confidence.md](confidence.md)）；`derived`/`preview` 不是原文，需先展开。配置了 `search.confidenceBuckets` 时另带 `conf=`。 |
 | `lcm_describe` | 某个 scope 里存了什么。 |
 | `lcm_lineage` | 会话的祖先链与直接子会话。 |
 | `lcm_expand` | 遍历摘要节点；只有在摘要不够用时才 `includeRaw`。 |

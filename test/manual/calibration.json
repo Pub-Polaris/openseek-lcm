@@ -1,0 +1,39 @@
+{
+ "store": "G:/DSH/lcm-archive",
+ "queries": 29,
+ "limit": 10,
+ "boundaries": [
+  0,
+  200,
+  300,
+  400,
+  500
+ ],
+ "note": "命中率是下界：标注集只标了目标消息，其余命中未经标注。",
+ "buckets": [
+  {
+   "label": "≥ 500",
+   "observations": 3,
+   "hits": 0
+  },
+  {
+   "label": "200–300",
+   "observations": 57,
+   "hits": 1
+  },
+  {
+   "label": "300–400",
+   "observations": 183,
+   "hits": 2
+  },
+  {
+   "label": "400–500",
+   "observations": 18,
+   "hits": 0
+  }
+ ],
+ "byProvenance": {
+  "verbatim": 261,
+  "derived": 13
+ }
+}

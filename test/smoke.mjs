@@ -24,6 +24,7 @@ import { compilePrivacy } from '../lib/privacy.js';
 import { renderSource, readSource, readBranchHeads, sourceRequestGuard, switchSource, checkInstallable, redactSpec, gitHubSpecAt, sameGitHubSpec, looksLikeRepo } from '../lib/source.js';
 import { buildLcmCommand } from '../lib/commands.js';
 import { runMaintenance } from '../lib/maintenance.js';
+import { confidenceFor, provenanceOf } from '../lib/ranking.js';
 import { indexCanRepresentRun } from '../lib/text.js';
 import { LcmStore } from '../lib/store.js';
 import { buildTools } from '../lib/tools.js';
@@ -2909,6 +2910,82 @@ check('semantic hits are appended to lexical ones, never substituted for them', 
     );
   } finally {
     local.close?.();
+  }
+});
+
+check('a result says where its text came from, and never invents a confidence', async () => {
+  // The distinction that matters: a summary is not a quotation. If the model cannot
+  // tell them apart it cites a paraphrase as if someone had said it.
+  assert.equal(provenanceOf('message'), 'verbatim', 'an archived row is the original');
+  assert.equal(provenanceOf('artifact-body'), 'verbatim', 'the matched body text is the original too');
+  assert.equal(provenanceOf('summary'), 'derived', 'a summary is a derivative');
+  assert.equal(provenanceOf('summary-semantic'), 'derived', 'a vector neighbour is still a summary');
+  assert.equal(provenanceOf('artifact'), 'preview', 'only the preview is indexed');
+  assert.equal(provenanceOf('kind-invented-later'), 'unknown', 'an unknown kind must not claim to be an original');
+
+  assert.equal(confidenceFor(450, []), undefined, 'no buckets means no invented number');
+  assert.equal(confidenceFor(450, [{ min: 0, label: 'low' }, { min: 400, label: 'high' }]), 'high');
+  assert.equal(confidenceFor(120, [{ min: 0, label: 'low' }, { min: 400, label: 'high' }]), 'low');
+
+  const dir = makeTempDir('dsh-lcm-prov-');
+  const plain = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
+  plain.init();
+  try {
+    const sessionId = 'session-provenance';
+    const events = [];
+    for (let index = 0; index < 24; index += 1) {
+      events.push({
+        type: 'user/message',
+        seq: index * 2,
+        time: 1000 + index,
+        data: {
+          id: `prov-u${index}`,
+          role: 'user',
+          content: [{ type: 'text', text: index === 3 ? 'ZEBRAFISHMARKER 的处理方式' : `普通消息 ${index}` }],
+          source: { kind: 'user' },
+        },
+      });
+      events.push({
+        type: 'assistant/message',
+        seq: index * 2 + 1,
+        time: 1001 + index,
+        data: {
+          message: {
+            id: `prov-a${index}`,
+            role: 'assistant',
+            content: [{ type: 'text', text: `回复 ${index}` }],
+            source: { kind: 'model' },
+          },
+        },
+      });
+    }
+    plain.capture({ ...header, id: sessionId }, events);
+    plain.buildSummaries(sessionId);
+
+    const hits = plain.grep({ query: 'ZEBRAFISHMARKER', sessionId, scope: 'session', limit: 5 });
+    assert.ok(Array.isArray(hits) && hits.length > 0, 'the marker is findable');
+    assert.ok(hits.some((hit) => hit.provenance === 'verbatim'), 'the message itself is returned as an original');
+    assert.ok(
+      hits.every((hit) => ['verbatim', 'derived'].includes(hit.provenance)),
+      'every hit carries a known provenance',
+    );
+    assert.ok(hits.every((hit) => !('confidence' in hit)), 'unconfigured buckets add no confidence field');
+  } finally {
+    plain.close?.();
+  }
+
+  // And when the caller has measured their own buckets, the label appears.
+  const bucketed = new LcmStore({
+    config: resolveConfig({ storeDir: dir, search: { confidenceBuckets: [{ min: 0, label: 'any' }] } }, { homeDir: dir }),
+    logger,
+  });
+  bucketed.init();
+  try {
+    const hits = bucketed.grep({ query: 'ZEBRAFISHMARKER', sessionId: 'session-provenance', scope: 'session', limit: 3 });
+    assert.ok(Array.isArray(hits) && hits.length > 0);
+    assert.ok(hits.every((hit) => hit.confidence === 'any'), 'a configured bucket labels every hit above its floor');
+  } finally {
+    bucketed.close?.();
   }
 });
 

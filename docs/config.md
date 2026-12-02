@@ -38,6 +38,7 @@
 | `privacy.redactCredentials` | `true` | 额外套用内置的凭据形状（`sk-…`、`gh?__…`、JWT、`password: …`）。归档比会话活得久，落在里面的 token 会被再次召回，所以默认开。 |
 | `source.allowModeSwitch` | `true` | 设置页那条路由是否允许切换/重装。置 `false` 只能看。 |
 | `source.allowUnmerged` | `false` | 允许安装**未合并进 main** 的分支头。默认只认已合并的提交；打开等于接受供应链风险。 |
+| `search.confidenceBuckets` | `[]` | 分数分桶，如 `[{min:400,label:high}]`。默认空：桶边界是在某一台机器上量出来的，写成默认等于把一份经验当通用常量。空值时结果只有 `prov=`，没有 `conf=`。 |
 | `embeddings.enabled` | `false` | 摘要树的语义补位。默认关：拿不到嵌入服务时行为与今天完全一致。 |
 | `embeddings.service` | `embeddings` | 提供 `embed()` 的 Cordis 服务名。运行时 `ctx.get()` 取，不写进 `inject`（否则服务缺失会让插件整体不加载）。 |
 | `embeddings.dim` | `768` | 与向量行匹配用；`model` 名是回声，不作判据。 |

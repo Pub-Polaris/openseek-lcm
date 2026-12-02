@@ -233,7 +233,7 @@ git commit ; git push origin dev
 - **涉及存储或 schema 的改动，必须用真实归档的副本验证，不能只用 fixture。** 用 `VACUUM INTO` 生成一致性副本（**只读**打开线上库），并且**用会打印的 logger**——空 logger 会把迁移失败吞成一行 `warn`，看起来像成功。
 - **迁移测试的 fixture 必须按历史 schema 形状建表。** 用**当前** schema 建出来的 v3 库永远测不出 v3→v4 迁移的问题（本项目确实因此放行了一个静默失败的迁移：老库上 `content_text` 是 `NOT NULL`，SQLite 无法用 `ALTER TABLE` 去掉约束，于是整批回滚，而 `schema_version` 已被写成新值，导致**再也无法重试**）。
 - **任何探针副本用完立即删除**，并确认没有落在仓库内：它们是用户的真实对话数据（本项目单次副本 100 MB 级）。
-- 线上归档路径：`C:\Users\rksk1\.dsh\storages\dsh-plugin-lcm\lcm.db` —— **只读打开，绝不写**。
+- 线上归档路径：`<DSH_HOME>\.dsh\storages\dsh-plugin-lcm\lcm.db`（本机 DSH_HOME 见全局 AGENTS.md） —— **只读打开，绝不写**。
 
 ---
 
