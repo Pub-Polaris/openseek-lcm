@@ -39,6 +39,9 @@ import { join } from 'node:path';
 
 import { resolveConfig, resolveHomeDir } from './lib/config.js';
 import { buildLcmCommand } from './lib/commands.js';
+import { deriveLogger, makeNoteFailure, readJsonBody, safeRead } from './lib/host.js';
+import { createCaptureLoop } from './lib/lifecycle/capture.js';
+import { createSemanticBridge } from './lib/lifecycle/semantic.js';
 import { fingerprintOf, packVector } from './lib/vectors.js';
 import { runMaintenance } from './lib/maintenance.js';
 import { messageOfEvent } from './lib/messages.js';
@@ -66,18 +69,6 @@ import { buildTools } from './lib/tools.js';
 const SOURCE_ROUTE = '/openseek-lcm/source';
 const MAINTENANCE_ROUTE = '/openseek-lcm/maintenance';
 
-/** Read a small JSON request body; anything larger is not our payload. */
-async function readJsonBody(request, limit = 4096) {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of request) {
-    size += chunk.length;
-    if (size > limit) throw new Error('request body too large');
-    chunks.push(chunk);
-  }
-  const text = Buffer.concat(chunks).toString('utf8').trim();
-  return text.length === 0 ? undefined : JSON.parse(text);
-}
 
 /** Cordis service names required for activation (verified against the live catalog). */
 export const inject = ['tools', 'systemPrompt', 'sessionQuery', 'agents'];
@@ -85,67 +76,8 @@ export const inject = ['tools', 'systemPrompt', 'sessionQuery', 'agents'];
 /** Plugin identity; also the namespace used in log lines. */
 export const name = 'lcm';
 
-/** `ctx.logger` is a function; calling it yields the Logger. */
-function deriveLogger(ctx) {
-  try {
-    const logger = ctx.logger ? ctx.logger('lcm') : undefined;
-    if (logger && typeof logger.error === 'function') return logger;
-  } catch {
-    // Fall through to the console.
-  }
-  return console;
-}
 
-/** Read a possibly-undeclared Cordis context property without throwing. */
-function safeRead(read) {
-  try {
-    return read();
-  } catch {
-    return undefined;
-  }
-}
 
-/**
- * Build the hook-failure recorder for one activation.
- *
- * This is called from `catch` blocks, so it must never become the failure: a
- * logger that throws -- or a store whose counters object is missing -- would
- * otherwise propagate out of the catch and take down the turn the catch exists
- * to protect. Every statement therefore sits inside its own guard, including
- * deriving the message, because the caller's error value is untrusted.
- *
- * Exported so the guard can be exercised against a deliberately hostile logger
- * without having to break an archive to reach it.
- *
- * @param {object} options
- * @param {() => object} options.getLogger returns the logger to report through
- * @param {() => object} options.getStore returns the store whose counter to bump
- * @param {Array<object>} options.failures bounded failure buffer
- * @returns {(operation: string, error: unknown) => void}
- */
-export function makeNoteFailure({ getLogger, getStore, failures }) {
-  return function noteFailure(operation, error) {
-    let message;
-    try {
-      message = error?.message ?? String(error);
-      failures.push({ operation, message, at: Date.now() });
-      if (failures.length > 20) failures.splice(0, failures.length - 20);
-    } catch {
-      // A missing failure buffer, or an error whose string form throws, must
-      // not stop the report.
-    }
-    try {
-      getStore().counters.captureFailures += 1;
-    } catch {
-      // A missing counter object must not stop the report.
-    }
-    try {
-      getLogger().warn?.(`[lcm] ${operation} failed; continuing${message ? `: ${message}` : ''}`);
-    } catch {
-      // A throwing logger is the exact case this guard exists for.
-    }
-  };
-}
 
 /**
  * Register the LCM plugin.
@@ -178,9 +110,6 @@ export function apply(ctx, config) {
     logger.error?.(`[lcm] archive failed to open at ${resolved.storeDir}: ${error?.message ?? error}`);
   }
 
-  /** Sessions whose live events are buffered but not yet archived. */
-  const pending = new Map();
-  let flushTimer;
   /** Hook failures, surfaced by lcm_status through the store counters. */
   const failures = [];
 
@@ -196,95 +125,9 @@ export function apply(ctx, config) {
     failures,
   });
 
-  const scheduleFlush = () => {
-    if (flushTimer) return;
-    flushTimer = setTimeout(() => {
-      flushTimer = undefined;
-      flushPending();
-    }, 1500);
-    // A pending archive write must never hold the host process open.
-    flushTimer.unref?.();
-  };
-
-  /**
-   * Last summary rebuild per session.
-   *
-   * Summaries are derived, and rebuilding them re-reads every archived message,
-   * so this is throttled: capture stays cheap and the tree still converges
-   * within a minute instead of only when someone calls `lcm_expand`.
-   */
-  const lastSummaryBuild = new Map();
-  const SUMMARY_REBUILD_INTERVAL_MS = 60_000;
-
-  const maybeBuildSummaries = (sessionId) => {
-    const now = Date.now();
-    if (now - (lastSummaryBuild.get(sessionId) ?? 0) < SUMMARY_REBUILD_INTERVAL_MS) return;
-    lastSummaryBuild.set(sessionId, now);
-    try {
-      store.buildSummaries(sessionId);
-    } catch (error) {
-      noteFailure(`summary rebuild ${sessionId}`, error);
-    }
-  };
-
-  /** Drain the buffered live events into the archive. */
-  function flushPending() {
-    if (!store.ready || pending.size === 0) return;
-    for (const [sessionId, entry] of pending) {
-      pending.delete(sessionId);
-      if (entry.events.length === 0) continue;
-      try {
-        const { captured } = store.capture(entry.header, entry.events);
-        if (captured > 0) maybeBuildSummaries(sessionId);
-      } catch (error) {
-        noteFailure(`capture ${sessionId}`, error);
-      }
-    }
-  }
-
-  const liveSessionOf = (sessionId) => safeRead(() => ctx.agents.get(sessionId)?.session);
-
-  /**
-   * Make sure the archive covers a session.
-   *
-   * The fast path compares the live session's event count with the archived
-   * watermark; the slow path re-reads the log through `ctx.sessionQuery`, which
-   * also covers cold (not-yet-loaded) sessions and repairs any gap left by a
-   * plugin reload.
-   *
-   * @param {string} [sessionId] omit to cover every live session
-   */
-  async function ensureCaptured(sessionId) {
-    if (!store.ready) return;
-    flushPending();
-
-    if (!sessionId) {
-      const live = safeRead(() => ctx.agents.list()) ?? [];
-      for (const agent of live) {
-        const id = agent?.session?.id;
-        if (typeof id === 'string') await ensureCaptured(id);
-      }
-      return;
-    }
-
-    const live = liveSessionOf(sessionId);
-    const liveSeq = Number.isFinite(live?.seq) ? live.seq : undefined;
-    if (liveSeq !== undefined && liveSeq - 1 <= store.watermark(sessionId)) return;
-
-    try {
-      const snapshot = await ctx.sessionQuery.readSession(sessionId);
-      const header = snapshot?.session ?? live?.header;
-      if (header && Array.isArray(snapshot?.events) && snapshot.events.length > 0) {
-        store.capture(header, snapshot.events);
-      } else if (header) {
-        store.upsertSession(header);
-      }
-    } catch (error) {
-      // A session that has never been persisted yet cannot be read; that is
-      // normal for a brand-new session, so report it only at debug level.
-      logger.debug?.(`[lcm] could not read session ${sessionId}: ${error?.message ?? error}`);
-    }
-  }
+  // Capture loop: buffer live events, flush them, and cover a session on demand.
+  const captureLoop = createCaptureLoop({ ctx, store, logger, noteFailure });
+  const { ensureCaptured, absorb } = captureLoop;
 
   const onFailure = (operation) => (error) => noteFailure(operation, error);
 
@@ -316,86 +159,8 @@ export function apply(ctx, config) {
 
   // Built once on the synchronous path; the same definitions back both the
   // system hint (names only) and the tool registration.
-  // Semantic retrieval bridge. Optional in every direction: the service may be
-  // absent, disabled, or down, and the lexical paths must not notice.
-  const embeddingsService =
-    typeof ctx.get === 'function' ? ctx.get(resolved.embeddings.service) : undefined;
-  const embeddingsUsable =
-    resolved.embeddings.enabled &&
-    embeddingsService !== undefined &&
-    typeof embeddingsService?.embed === 'function' &&
-    (typeof embeddingsService.available === 'function' ? embeddingsService.available() === true : true);
-
-  let fingerprintPromise;
-  let lastFingerprint = 'unknown';
-  /** Identity of the current embedding set, derived from a canary vector. */
-  function semanticFingerprint() {
-    if (!fingerprintPromise) {
-      fingerprintPromise = (async () => {
-        const canary = embeddingsService.embedOne
-          ? await embeddingsService.embedOne('lcm fingerprint canary')
-          : (await embeddingsService.embed(['lcm fingerprint canary']))[0];
-        return fingerprintOf({ dim: canary.length, canaryVector: canary });
-      })().catch(() => 'unknown');
-    }
-    return fingerprintPromise;
-  }
-
-  const semantic = {
-    available: () => embeddingsUsable,
-    // The tool calls this at query time; by then the backfill has resolved it.
-    fingerprint: () => lastFingerprint,
-    embedQuery: async (text) => {
-      const [vector] = await embeddingsService.embed([String(text).slice(0, 1200)]);
-      return vector;
-    },
-  };
-
-  // Backfill vectors for the summary tree in the background. It must never block
-  // apply() and must never break retrieval: every failure returns quietly, because
-  // semantic search is an aid and the lexical paths keep working without it.
-  if (embeddingsUsable && !storeError) {
-    ctx.effect(() => {
-      let cancelled = false;
-      (async () => {
-        const fingerprint = await semanticFingerprint();
-        if (fingerprint === 'unknown' || cancelled) return;
-        lastFingerprint = fingerprint;
-        logger.info?.(`[lcm] semantic set ${fingerprint}`);
-        for (;;) {
-          if (cancelled) return;
-          let batch;
-          try {
-            batch = store.summaryNodesNeedingVectors(fingerprint, resolved.embeddings.batchSize);
-          } catch {
-            return;
-          }
-          if (!Array.isArray(batch) || batch.length === 0) return;
-          let vectors;
-          try {
-            vectors = await embeddingsService.embed(batch.map((node) => String(node.text ?? '').slice(0, 1200)));
-          } catch {
-            return;
-          }
-          try {
-            store.upsertNodeVectors(
-              batch.map((node, index) => ({
-                nodeId: node.nodeId,
-                sessionId: node.sessionId,
-                ...packVector(vectors[index] ?? []),
-              })),
-              fingerprint,
-            );
-          } catch {
-            return;
-          }
-        }
-      })().catch(() => {});
-      return () => {
-        cancelled = true;
-      };
-    }, 'lcm semantic backfill');
-  }
+  // Semantic retrieval is optional infrastructure; see lib/lifecycle/semantic.js.
+  const { semantic } = createSemanticBridge({ ctx, config: resolved, store, logger });
 
   const toolDefinitions = storeError ? [] : buildTools({ store, ensureCaptured, config: resolved, semantic });
 
@@ -410,16 +175,7 @@ export function apply(ctx, config) {
           'session/event',
           (session, event) => {
             try {
-              const sessionId = session?.id;
-              if (typeof sessionId !== 'string' || !event) return;
-              const entry = pending.get(sessionId);
-              if (entry) {
-                entry.header = session.header;
-                entry.events.push(event);
-              } else {
-                pending.set(sessionId, { header: session.header, events: [event] });
-              }
-              scheduleFlush();
+              absorb(session, event);
             } catch (error) {
               onFailure('session/event capture')(error);
             }
@@ -820,15 +576,7 @@ export function apply(ctx, config) {
   // Lifecycle: flush buffered events, then close the database.
   ctx.effect(
     () => () => {
-      if (flushTimer) {
-        clearTimeout(flushTimer);
-        flushTimer = undefined;
-      }
-      try {
-        flushPending();
-      } catch {
-        // Nothing more can be done during unload.
-      }
+      captureLoop.stop();
       try {
         store.close();
       } catch {
@@ -859,3 +607,7 @@ function renderSystemHint(config, toolNames) {
     'Use `lcm_grep` to find archived material, `lcm_expand` to walk summary nodes progressively, and `lcm_artifact` to read a payload that was externalized for size. Prefer summaries first: raw archived messages are the last resort because they cost the most context.',
   ].join('\n');
 }
+
+// `makeNoteFailure` is part of the module's public surface (the guards are tested
+// directly), so re-export it from where it now lives.
+export { makeNoteFailure };
