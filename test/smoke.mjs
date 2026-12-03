@@ -2632,7 +2632,9 @@ check('a session with no messages is reported without holding findings open', ()
   // There is no repair for a lost capture -- inventing a message would be worse than
   // the gap -- so counting it as a finding would keep `findings` above zero forever.
   // It is an informational line instead.
-  const source = fs.readFileSync(new URL('../lib/maintenance.js', import.meta.url), 'utf8');
+  // The doctor moved to its own module; the assertion is about where the line lives,
+  // so it follows the code rather than pinning a file name.
+  const source = fs.readFileSync(new URL('../lib/maintenance/doctor.js', import.meta.url), 'utf8');
   assert.equal(/findings\.push\(`session_without_messages/.test(source), false, 'no longer a finding');
   assert.equal(/sessions_without_messages=\$\{sessionsWithoutMessages\}/.test(source), true, 'still reported');
 });
