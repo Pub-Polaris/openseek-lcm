@@ -43,7 +43,7 @@ import { deriveLogger, makeNoteFailure, readJsonBody, safeRead } from './lib/hos
 import { createCaptureLoop } from './lib/lifecycle/capture.js';
 import { createSemanticBridge } from './lib/lifecycle/semantic.js';
 import { fingerprintOf, packVector } from './lib/vectors.js';
-import { runMaintenance } from './lib/maintenance.js';
+import { runMaintenanceOffThread } from './lib/maintenance/offthread.js';
 import { messageOfEvent } from './lib/messages.js';
 import { isInjectedMessage, planRecall, resolveStepAgent } from './lib/recall.js';
 import { LcmStore } from './lib/store.js';
@@ -554,8 +554,14 @@ export function apply(ctx, config) {
               try {
                 const body = (await readJsonBody(request)) ?? {};
                 const applied = body.apply === true;
-                const text = runMaintenance(store, { action: body.action, apply: applied });
-                reply(200, { ok: true, text, applied });
+                // Off the host's event loop: compact's VACUUM on a large archive froze
+                // every conversation while the page waited. See lib/maintenance/offthread.js.
+                const result = await runMaintenanceOffThread({ config: resolved, action: body.action, apply: applied });
+                if (!result.ok) {
+                  reply(500, { ok: false, reason: result.reason });
+                  return;
+                }
+                reply(200, { ok: true, text: result.text, applied });
               } catch (error) {
                 reply(500, { ok: false, reason: String(error?.message ?? error) });
               }

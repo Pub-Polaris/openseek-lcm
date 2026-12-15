@@ -18,14 +18,15 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { assertLocalStoreDir, resolveConfig, resolveHomeDir } from '../lib/config.js';
-import { SCHEMA_VERSION, openArchive, readMeta } from '../lib/db.js';
+import { SCHEMA_VERSION, openArchive, readMeta, writeMeta } from '../lib/db.js';
 import { isInjectedSourceKind } from '../lib/messages.js';
 import { compilePrivacy } from '../lib/privacy.js';
 import { renderSource, readSource, readBranchHeads, sourceRequestGuard, switchSource, checkInstallable, redactSpec, gitHubSpecAt, sameGitHubSpec, looksLikeRepo } from '../lib/source.js';
 import { buildLcmCommand } from '../lib/commands.js';
 import { runMaintenance } from '../lib/maintenance.js';
+import { runMaintenanceOffThread } from '../lib/maintenance/offthread.js';
 import { confidenceFor, provenanceOf } from '../lib/ranking.js';
-import { indexCanRepresentRun } from '../lib/text.js';
+import { INDEX_VERSION, indexCanRepresentRun } from '../lib/text.js';
 import { LcmStore } from '../lib/store.js';
 import { buildTools } from '../lib/tools.js';
 import { cosine, cosineStored, fingerprintOf, packVector, unpackVector } from '../lib/vectors.js';
@@ -1845,8 +1846,8 @@ await checkAsync('an index left empty by a failed upgrade is rebuilt on the next
     first.capture(seedHeader, seedEvents);
     assert.equal(
       String(readMeta(first.db, 'search_index_version')),
-      String(SCHEMA_VERSION),
-      'a successful build records the index version',
+      String(INDEX_VERSION),
+      'a successful build records the index rule version, not the schema number',
     );
     const indexed = first.get('SELECT count(*) AS n FROM message_fts').n;
     assert.ok(indexed > 0, 'the first build indexed the seeded message');
@@ -1866,7 +1867,7 @@ await checkAsync('an index left empty by a failed upgrade is rebuilt on the next
       assert.equal(retried.ftsAvailable, true, 'the retry left FTS enabled');
       assert.equal(
         String(readMeta(retried.db, 'search_index_version')),
-        String(SCHEMA_VERSION),
+        String(INDEX_VERSION),
         'the rebuild was not retried: no index version was recorded',
       );
       assert.ok(
@@ -3088,6 +3089,34 @@ check('a result says where its text came from, and never invents a confidence', 
     assert.ok(hits.every((hit) => hit.confidence === 'any'), 'a configured bucket labels every hit above its floor');
   } finally {
     bucketed.close?.();
+  }
+});
+
+await checkAsync('maintenance runs off the event loop and returns the same text', async () => {
+  // compact runs VACUUM; on the host's event loop it froze the UI for its duration.
+  // The worker must answer with the same text a direct call returns.
+  const dir = makeTempDir('dsh-lcm-offthread-');
+  const config = resolveConfig({ storeDir: dir }, { homeDir: dir });
+  const seed = new LcmStore({ config, logger });
+  seed.init();
+  seed.close?.();
+  const result = await runMaintenanceOffThread({ config, action: 'doctor', apply: false });
+  assert.equal(result.ok, true, result.reason);
+  assert.match(result.text, /nothing to check|sessions=/, 'the worker returns the doctor report');
+  const compact = await runMaintenanceOffThread({ config, action: 'compact', apply: false });
+  assert.equal(compact.ok, true, compact.reason);
+});
+
+await checkAsync('the index rule version is tracked apart from the schema', async () => {
+  const dir = makeTempDir('dsh-lcm-indexver-');
+  const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
+  local.init();
+  try {
+    assert.equal(String(readMeta(local.db, 'search_index_version')), String(INDEX_VERSION), 'init stamps the rules version');
+    writeMeta(local.db, 'search_index_version', 'an-older-rule-set');
+    assert.equal(local.searchIndexNeeded(), true, 'a marker from older rules asks for a rebuild');
+  } finally {
+    local.close();
   }
 });
 
