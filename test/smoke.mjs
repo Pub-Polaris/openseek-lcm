@@ -3120,5 +3120,52 @@ await checkAsync('the index rule version is tracked apart from the schema', asyn
   }
 });
 
+await checkAsync('a scoped retention prune only touches its own session tree', async () => {
+  const dir = makeTempDir('dsh-lcm-retention-scope-');
+  const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
+  local.init();
+  try {
+    const user = (id) => ({ type: 'user/message', seq: 0, time: 1000, data: { id, role: 'user', content: [{ type: 'text', text: 'hello' }], source: { kind: 'user' } } });
+    local.capture({ ...header, id: 'session-a-root' }, [user('rs-u1')]);
+    local.capture({ ...header, id: 'session-a-child', parentSession: 'session-a-root' }, [user('rs-u2')]);
+    local.capture({ ...header, id: 'session-b-root' }, [user('rs-u3')]);
+    const ownTree = local.resolveScope('root', 'session-a-child');
+    assert.deepEqual(ownTree.sort(), ['session-a-child', 'session-a-root'], 'root scope is the calling tree');
+
+    // -1 day puts the cutoff in the future: every row qualifies regardless of ms timing.
+    const scoped = local.retentionPrune({ apply: true, staleSessionDays: -1, scopeSessionIds: ownTree });
+    assert.match(scoped, /scoped_sessions=2/);
+    assert.equal(local.get('SELECT 1 AS x FROM sessions WHERE session_id = ?', 'session-a-root'), undefined, 'the caller tree is pruned');
+    assert.ok(local.get('SELECT 1 AS x FROM sessions WHERE session_id = ?', 'session-b-root'), 'another tree survives a scoped prune');
+
+    // Without the list it is the operator path and still covers the archive.
+    const wide = local.retentionPrune({ apply: true, staleSessionDays: -1 });
+    assert.equal(local.get('SELECT 1 AS x FROM sessions WHERE session_id = ?', 'session-b-root'), undefined, 'the operator path is archive-wide');
+    assert.ok(wide.includes('pruned_sessions='));
+  } finally {
+    local.close();
+  }
+});
+
+check('a stale session id in the FTS shadow table cannot hide a hit', () => {
+  // The FTS tables carry session_id as UNINDEXED metadata. When that copy drifts
+  // from the base row (move, import, older bug), filtering by it makes a message
+  // invisible in the very session it belongs to. The base table's column is the truth.
+  const dir = makeTempDir('dsh-lcm-fts-session-');
+  const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
+  local.init();
+  try {
+    const sessionId = 'session-fts-owner';
+    local.capture({ ...header, id: sessionId }, [
+      { type: 'user/message', seq: 0, time: 1000, data: { id: 'fts-u-1', role: 'user', content: [{ type: 'text', text: 'FTSOWNERMARKER text' }], source: { kind: 'user' } } },
+    ]);
+    local.run("UPDATE message_fts SET session_id = 'session-drifted' WHERE message_id = 'fts-u-1'");
+    const hits = local.grep({ query: 'FTSOWNERMARKER', sessionId, scope: 'session', limit: 5 });
+    assert.ok(Array.isArray(hits) && hits.length > 0, 'the row is still found through its owner row');
+  } finally {
+    local.close();
+  }
+});
+
 process.stdout.write(failures === 0 ? '\nall checks passed\n' : `\n${failures} check(s) failed\n`);
 process.exit(failures === 0 ? 0 : 1);
