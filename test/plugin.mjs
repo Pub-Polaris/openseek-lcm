@@ -59,6 +59,8 @@ function createFakeHost() {
     sections: [],
     tools: [],
     registeredCommands: [],
+    /** HTTP routes the plugin registered on the fake web server. */
+    routes: [],
     injected: [],
     effects: [],
     disposed: [],
@@ -142,6 +144,14 @@ function createFakeHost() {
     commands: {
       register(definition) {
         host.registeredCommands.push(definition);
+        return () => {};
+      },
+    },
+    // The plugin registers two prefix routes on the host web server (source page +
+    // maintenance buttons). Without this the whole route code was never exercised.
+    webServer: {
+      register(definition) {
+        host.routes.push(definition);
         return () => {};
       },
     },
@@ -577,6 +587,89 @@ check('noteFailure cannot become the failure it reports', () => {
     },
   };
   assert.doesNotThrow(() => harsher('a hostile error', hostileError), 'an untrusted error value escaped the guards');
+});
+
+// ------------------------------------------------------------------ routes
+
+function fakeRequest({ method = 'GET', headers = {}, body } = {}) {
+  return {
+    method,
+    headers: { host: '127.0.0.1:19387', ...headers },
+    async *[Symbol.asyncIterator]() {
+      if (body !== undefined) yield Buffer.from(JSON.stringify(body));
+    },
+  };
+}
+
+function fakeResponse() {
+  const out = { status: 0, headers: {}, body: '' };
+  return {
+    writeHead(status, headers) {
+      out.status = status;
+      Object.assign(out.headers, headers || {});
+    },
+    end(chunk) {
+      out.body += chunk === undefined ? '' : String(chunk);
+    },
+    out,
+  };
+}
+
+function routeFor(path) {
+  const route = ctx.host.routes.find((entry) => entry.path === path);
+  assert.ok(route, `route ${path} is not registered`);
+  return route;
+}
+
+await checkAsync('both routes are registered and refuse a foreign caller', async () => {
+  assert.equal(ctx.host.routes.length, 2, 'source and maintenance routes registered');
+  routeFor('/openseek-lcm/source');
+  routeFor('/openseek-lcm/maintenance');
+
+  const foreign = fakeResponse();
+  await routeFor('/openseek-lcm/source').handler(fakeRequest({ headers: { host: 'evil.example:80' } }), foreign);
+  assert.equal(foreign.out.status, 403, 'a non-loopback host is refused');
+  assert.match(foreign.out.body, /not loopback/);
+
+  const cross = fakeResponse();
+  await routeFor('/openseek-lcm/maintenance').handler(
+    fakeRequest({ method: 'POST', headers: { 'sec-fetch-site': 'cross-site' }, body: { action: 'doctor', apply: false } }),
+    cross,
+  );
+  assert.equal(cross.out.status, 403, 'a cross-site POST is refused');
+});
+
+await checkAsync('the source route answers a same-origin GET', async () => {
+  const response = fakeResponse();
+  await routeFor('/openseek-lcm/source').handler(fakeRequest(), response);
+  const body = JSON.parse(response.out.body);
+  assert.equal(response.out.status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(typeof body.checkout, 'boolean');
+  if (typeof body.spec === 'string' && body.spec.startsWith('link:')) {
+    assert.equal(body.spec, 'link:<local checkout>', 'a link spec never carries the checkout path');
+  }
+});
+
+await checkAsync('the maintenance route rejects GET, previews, and dispatches POST', async () => {
+  const route = routeFor('/openseek-lcm/maintenance');
+  const get = fakeResponse();
+  await route.handler(fakeRequest({ method: 'GET' }), get);
+  assert.equal(get.out.status, 405, 'GET is not allowed');
+
+  const previewResponse = fakeResponse();
+  await route.handler(fakeRequest({ method: 'POST', body: { action: 'doctor', apply: false } }), previewResponse);
+  const preview = JSON.parse(previewResponse.out.body);
+  assert.equal(previewResponse.out.status, 200, preview.reason);
+  assert.equal(preview.ok, true);
+  assert.equal(preview.applied, false);
+  assert.equal(typeof preview.text, 'string');
+
+  const badResponse = fakeResponse();
+  await route.handler(fakeRequest({ method: 'POST', body: { action: 'bogus', apply: false } }), badResponse);
+  const bad = JSON.parse(badResponse.out.body);
+  assert.equal(bad.ok, true);
+  assert.match(bad.text, /Unknown maintenance action/i);
 });
 
 // ------------------------------------------------------------------ teardown

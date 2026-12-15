@@ -5,7 +5,7 @@
 ```powershell
 node test/smoke.mjs    # 97 项检查
 node test/recall.mjs   # 17 项检查
-node test/plugin.mjs   # 20 项检查
+node test/plugin.mjs    # 23 项检查
 ```
 
 `test/smoke.mjs` 用合成的 Harness 形状会话事件，在一次性数据库上跑通整条归档管线。
