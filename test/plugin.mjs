@@ -589,6 +589,17 @@ check('noteFailure cannot become the failure it reports', () => {
   assert.doesNotThrow(() => harsher('a hostile error', hostileError), 'an untrusted error value escaped the guards');
 });
 
+await checkAsync('retention tools ignore a sessionID argument: they scope to the caller', async () => {
+  // args.sessionID is model-supplied. If the scope followed it, a model could name
+  // another session's tree and prune there. Only exec.agent.session.id counts.
+  const tool = ctx.host.tools.find((entry) => entry.name === 'lcm_retention_prune');
+  const out = await tool.execute({ apply: false, sessionID: 'session-elsewhere', staleSessionDays: 0 }, { agent: ctx.agent });
+  assert.match(out, /scoped_sessions=1/, 'scoped to the calling session only');
+  assert.ok(!out.includes('session-elsewhere'), 'the supplied sessionID is ignored');
+  const noContext = await tool.execute({ apply: false }, {});
+  assert.match(noContext, /No session context/);
+});
+
 // ------------------------------------------------------------------ routes
 
 function fakeRequest({ method = 'GET', headers = {}, body } = {}) {
