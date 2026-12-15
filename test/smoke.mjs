@@ -916,6 +916,57 @@ await checkAsync('source reads the checkout and refuses unsafe switches', async 
   fs.rmSync(repo, { recursive: true, force: true });
 });
 
+await checkAsync('switching never discards unpushed commits', async () => {
+  // `git switch -C <branch> origin/<branch>` resets the local branch to the remote
+  // tip. One unpushed commit and it is gone. A switch may only fast-forward.
+  const dir = makeTempDir('dsh-lcm-source-ff-');
+  const bare = path.join(dir, 'remote.git');
+  const work = path.join(dir, 'work');
+  const git = (...args) => execFileSync('git', ['-C', work, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    execFileSync('git', ['init', '--bare', '-q', bare], { stdio: 'pipe' });
+    execFileSync('git', ['clone', '-q', bare, work], { stdio: 'pipe' });
+    git('config', 'user.email', 'smoke@example.invalid');
+    git('config', 'user.name', 'smoke');
+    fs.writeFileSync(path.join(work, 'a.txt'), 'one\n');
+    git('add', '.');
+    git('commit', '-qm', 'first');
+    git('branch', '-M', 'main');
+    git('push', '-q', 'origin', 'main');
+    git('switch', '-q', '-c', 'dev');
+    git('push', '-q', 'origin', 'dev');
+    git('switch', '-q', 'main');
+
+    // A commit on dev that never left this machine.
+    git('switch', '-q', 'dev');
+    fs.writeFileSync(path.join(work, 'b.txt'), 'unpushed\n');
+    git('add', '.');
+    git('commit', '-qm', 'local only');
+    const localHead = git('rev-parse', 'dev').trim();
+    git('switch', '-q', 'main');
+
+    const refused = await switchSource('dev', work);
+    assert.equal(refused.ok, false, 'a local branch ahead of origin is refused');
+    assert.match(refused.reason, /not on origin\/dev/);
+    assert.equal(git('rev-parse', 'dev').trim(), localHead, 'the unpushed commit survived');
+    assert.equal((await readSource(work)).branch, 'main', 'the checkout stayed where it was');
+
+    // The ordinary path still fast-forwards: origin moved ahead, local did not.
+    const other = path.join(dir, 'other');
+    execFileSync('git', ['clone', '-q', bare, other], { stdio: 'pipe' });
+    execFileSync('git', ['-C', other, 'checkout', '-q', 'main'], { stdio: 'pipe' });
+    fs.writeFileSync(path.join(other, 'c.txt'), 'remote\n');
+    execFileSync('git', ['-C', other, 'add', '.'], { stdio: 'pipe' });
+    execFileSync('git', ['-C', other, '-c', 'user.email=o@e.invalid', '-c', 'user.name=o', 'commit', '-qm', 'remote'], { stdio: 'pipe' });
+    execFileSync('git', ['-C', other, 'push', '-q', 'origin', 'HEAD:main'], { stdio: 'pipe' });
+    const advanced = await switchSource('main', work);
+    assert.equal(advanced.ok, true, 'same-branch fast-forward is allowed');
+    assert.equal(advanced.changed, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 check('the source route only accepts a local, same-origin request', () => {
   // The carrier gives a plain handler no Peer, so this guard is the whole boundary.
   const ok = { headers: { host: '127.0.0.1:19387' } };
