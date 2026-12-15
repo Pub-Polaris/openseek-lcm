@@ -205,7 +205,7 @@ window.__ModuleLoader__.load({
             if (!alive) return;
             setState(source && source.ok
               ? { phase: 'ready', source: source, busy: null, failure: null, switched: false }
-              : { phase: 'unavailable' });
+              : { phase: 'unavailable', reason: source && source.reason });
           })
           .catch(function () {
             if (alive) setState({ phase: 'unavailable' });
@@ -267,7 +267,9 @@ window.__ModuleLoader__.load({
         return h('p', { style: STYLE.hint }, t('loading'));
       }
       if (state.phase !== 'ready') {
-        return h('p', { style: STYLE.hint }, t('unavailable'));
+        // A refused request (403) is not 'no checkout': show what the host said.
+        const detail = state.reason ? ` (${state.reason})` : '';
+        return h('p', { style: STYLE.hint }, `${t('unavailable')}${detail}`);
       }
 
       const source = state.source;
@@ -276,6 +278,11 @@ window.__ModuleLoader__.load({
       const dirty = Array.isArray(source.dirty) ? source.dirty.length : 0;
       const checkout = source.checkout === true;
       const mode = state.mode || (source.mode === 'github' ? 'github' : 'local');
+      // Without a checkout there is nothing to switch: the server resolves branch
+      // heads with git against the clone (see checkInstallable). Leaving the branch
+      // rows clickable only produced a 409 after the click. Both modes are therefore
+      // disabled, which is what the `noRepo` hint above the list already says.
+      const canSwitch = checkout;
       // The spec alone does not say which build that is: `#dev` moves, and a linked
       // checkout reports the branch instead. The installed version is what the user
       // can compare against a release, so it rides along with both.
@@ -297,7 +304,9 @@ window.__ModuleLoader__.load({
           { style: STYLE.modes },
           modes.map(function (entry) {
             const selected = entry.id === mode;
-            const disabled = entry.id === 'local' && !checkout;
+            // Neither mode can act without a checkout: local switches the clone, github
+            // resolves heads through git against the same clone.
+            const disabled = !canSwitch;
             return h(
               'button',
               {
@@ -338,7 +347,7 @@ window.__ModuleLoader__.load({
               {
                 key: entry.name,
                 type: 'button',
-                disabled: busy,
+                disabled: busy || !canSwitch,
                 style: Object.assign({}, STYLE.row, active ? STYLE.rowActive : null, busy ? STYLE.rowBusy : null),
                 onClick: function () {
                   apply(mode, entry.name);
