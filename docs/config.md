@@ -1,8 +1,6 @@
 # 完整配置
 
-所有键都是可选的，缺省时回落到 `lib/config.js` 的 `DEFAULT_CONFIG`。README 只列最常用的几个，这里是全表。
-
-在插件行的 `config` 里设置。所有键都是可选的，缺省时回落到默认值，因此 `config: {}` 也是合法的；带默认值的完整清单在 `lib/config.js` 的 `DEFAULT_CONFIG` 中，下表是便于阅读的摘要，而 [`cordis.patch.yml`](./cordis.patch.yml) 只列出多数部署实际会设置的键。
+所有键都是可选的，缺省时回落到 `lib/config.js` 的 `DEFAULT_CONFIG`，因此 `config: {}` 也是合法的。在插件行的 `config` 里设置；下表是便于阅读的摘要，完整默认值以 `DEFAULT_CONFIG` 为准，而 [`cordis.patch.yml`](../cordis.patch.yml) 只列出多数部署实际会设置的键。
 
 | 键 | 默认值 | 含义 |
 |---|---|---|
@@ -45,3 +43,13 @@
 | `embeddings.minSimilarity` | `0.35` | 低于此余弦值的候选丢弃。 |
 | `embeddings.maxSemanticCandidates` | `20` | 每次查询最多并入多少条语义候选。 |
 | `search.artifactFallback` | `auto` | 正文被外移成 artifact 的消息怎么搜。`auto`：索引路径候选少于 3 条时直接扫 blob 正文（本机实测 145 ms / 77.7 M 字符），命中标注 `via=artifact-body`；`always`：每次搜索都扫；`off`：只搜索引。 |
+| `capture.includeSystemMessages` | `false` | 是否归档 system 角色的消息。 |
+| `scopeDefaults` | `{ grep: 'session', describe: 'session' }` | `lcm_grep` / `lcm_describe` 不传 scope 时的默认作用域。 |
+| `summary.strategy` | `deterministic-v3` | 摘要算法。 |
+| `summary.perMessageBudget` | `110` | 生成摘要时每条消息保留的字符预算。 |
+| `partCharBudget` | `160` | 消息各 part 被截断到的字符上限。 |
+| `largeContentThreshold` | `1200` | 超过此字符数的内容会被外移成 artifact。 |
+| `artifactPreviewChars` | `220` | 外移后留在消息正文里的预览长度。 |
+| `artifactViewChars` | `4000` | `lcm_artifact` 默认显示的正文长度。 |
+| `maxRecallMessagesPerSession` | `200` | 每个会话最多保留的自动召回消息条数（防御上限）。 |
+| `automaticRetrieval.stop.stopOnFirstScopeWithHits` | `false` | 某作用域有命中就停止查更宽的作用域。 |

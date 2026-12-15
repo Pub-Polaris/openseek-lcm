@@ -1,7 +1,5 @@
 # 从 OpenCode 到 Harness 的映射
 
-`opencode-lcm` 建立在 OpenCode 的扩展点上，这里是每个扩展点在 Harness 里的对等物。
-
 `opencode-lcm` 建立在 OpenCode 的四个扩展点上，每一个在 Harness 里都有对等物：
 
 | `opencode-lcm`（OpenCode） | 本插件（DeepSeek Harness） |

@@ -1,8 +1,6 @@
 # 预留：一个对话一个目录
 
-对应上游 [deepseek-ai/deepseek-harness #9713](https://github.com/deepseek-ai/deepseek-harness/discussions/9713)。
-
-我们在上游提了一条建议（[deepseek-ai/deepseek-harness #9713](https://github.com/deepseek-ai/deepseek-harness/discussions/9713)）：**让一个对话在共享工作区里拥有自己的子目录** —— 共享根放 `AGENTS.md` 和公共文件，每个对话只在自己那格里写。
+对应上游 [deepseek-ai/deepseek-harness #9713](https://github.com/deepseek-ai/deepseek-harness/discussions/9713)：**让一个对话在共享工作区里拥有自己的子目录** —— 共享根放 `AGENTS.md` 和公共文件，每个对话只在自己那格里写。
 
 它要是落地了，这个插件会受一点影响，所以适配代码先写好、**注释着放在那儿**，等上游定了再开：
 

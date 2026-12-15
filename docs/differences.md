@@ -2,8 +2,6 @@
 
 这些是对真实 Harness 语义的适配，不是遗漏。
 
-这些都是对真实 Harness 语义的适配，不是遗漏。
-
 1. **默认注入的是一条指针，而不是召回的上下文。** 压缩后端会持久记录它移除了什么 —— `compaction/summary` 事件携带 `shadowedRange {start,end}`、`shadowedSeqs` 与 `shadowedTokenCount` —— 所以不必去猜：压缩后的第一轮注入一条有界的压缩指针，给出被移除的消息数、seq 区间、token 估算，以及回到原文的确切路径（对区间内的摘要节点用 `lcm_expand`，或用 `lcm_grep --scope session`），resume note 在同一条消息里紧随其后。**被移除区间的尾部原文也会原样带回来** —— 按 `shadowedRange` 取该区间里最新的 `resume.backfillMessages` 条消息（默认 6 条，`resume.backfillChars` 默认 1800 字封顶）：指针只负责指路，这一段才让模型能接着把话说完。指针本身不携带归档内容，每次压缩只投递一次，且不依赖 `automaticRetrieval.enabled`：这是一次确定性的查找，不是一次检索。
    相似度召回是可选路径，启用后与从前完全一致。Harness 会把通过准入的 `user/message` 批次提交进会话日志，因此召回的注入消息（标记为 `source.kind = 'lcm-recall'`）是被持久化的，而不是一次临时的请求改写；代价是有限的日志增长，由每个新用户轮次的 `automaticRetrieval.maxChars` 封顶。续跑步不会认领新的提示词，因此永远不会被重复注入。锚点选择现在也只认操作者输入：一条消息只有在 `source.kind` 缺失或为 `'user'` 时才算操作者输入，其余（`lcm-recall`、`runtime-context`、`system-prompt`，以及其它插件打了标记的消息）一律按注入内容处理 —— Harness 把运行时上下文快照作为**单独一条** user 角色消息发出，而旧逻辑取的是最新的 user 角色消息，于是查询词变成了 harness 样板文本（实机测得十个英文样板词，操作者自己的中文贡献为零）。
 2. **索引里存的是 n-gram，不是原文。** 上游依赖 FTS5 默认的 `unicode61` 分词器，它会把一整串汉字当作一个 token，于是 `无损上下文记忆` 用 `上下文` 搜不到。改用 `trigram` 分词器能修好这一点，却会让两字词失效 —— 而两字正是中文词的常态长度（召回、诊断、记忆、索引）。这里的做法是让 `explodeForIndex` 把文本改写成按文种定长的有序 n-gram（CJK 用 bigram，拉丁用 trigram），再用 `unicode61` 索引这些 gram，于是“这个子串是否出现”变成“这串 gram 是否相邻出现” —— 对拉丁子串和两字中文词同样成立。分词器声明为 `unicode61 tokenchars '_'`，因此 `store_path` 这类标识符的下划线得以保留。
