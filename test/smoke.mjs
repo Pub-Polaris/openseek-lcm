@@ -31,7 +31,7 @@ import { LcmStore } from '../lib/store.js';
 import { buildTools } from '../lib/tools.js';
 import { cosine, cosineStored, fingerprintOf, packVector, unpackVector } from '../lib/vectors.js';
 import { buildFtsQuery, buildSnippet, explodeForIndex, gramsOf, hashContent, headTail, runsOf, truncate, unindexableRuns } from '../lib/text.js';
-import { makeTempDir, TEST_TMP_ROOT } from './helpers/temp.mjs';
+import { makeTempDir } from './helpers/temp.mjs';
 
 const dir = makeTempDir('dsh-lcm-smoke-');
 let failures = 0;

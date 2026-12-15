@@ -18,7 +18,7 @@ import path from 'node:path';
 import { apply, inject, makeNoteFailure, name } from '../index.js';
 import { SCHEMA_VERSION } from '../lib/db.js';
 import { resolveStepAgent } from '../lib/recall.js';
-import { makeTempDir, TEST_TMP_ROOT } from './helpers/temp.mjs';
+import { makeTempDir } from './helpers/temp.mjs';
 
 const dir = makeTempDir('dsh-lcm-plugin-');
 let failures = 0;

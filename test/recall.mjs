@@ -25,7 +25,7 @@ import {
   resolveStepAgent,
 } from '../lib/recall.js';
 import { LcmStore } from '../lib/store.js';
-import { makeTempDir, TEST_TMP_ROOT } from './helpers/temp.mjs';
+import { makeTempDir } from './helpers/temp.mjs';
 
 const dir = makeTempDir('dsh-lcm-recall-');
 let failures = 0;

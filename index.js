@@ -39,10 +39,9 @@ import { join } from 'node:path';
 
 import { resolveConfig, resolveHomeDir } from './lib/config.js';
 import { buildLcmCommand } from './lib/commands.js';
-import { deriveLogger, makeNoteFailure, readJsonBody, safeRead } from './lib/host.js';
+import { deriveLogger, makeNoteFailure, readJsonBody } from './lib/host.js';
 import { createCaptureLoop } from './lib/lifecycle/capture.js';
 import { createSemanticBridge } from './lib/lifecycle/semantic.js';
-import { fingerprintOf, packVector } from './lib/vectors.js';
 import { runMaintenanceOffThread } from './lib/maintenance/offthread.js';
 import { messageOfEvent } from './lib/messages.js';
 import { isInjectedMessage, planRecall, resolveStepAgent } from './lib/recall.js';
