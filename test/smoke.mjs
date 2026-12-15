@@ -2182,6 +2182,55 @@ await checkAsync('a file artifact is stored as a reference, and says so when it 
   }
 });
 
+await checkAsync('a file reference is verified against the file, and a partial read is a copy', async () => {
+  const dir = makeTempDir('dsh-lcm-fileref-verify-');
+  const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
+  local.init();
+  const file = path.join(dir, 'big.txt');
+  const bodyText = `HEADER-VERIFY ${'y'.repeat(5000)}`;
+  fs.writeFileSync(file, bodyText);
+  try {
+    const sessionId = 'session-smoke-fileref-verify';
+    local.capture({ ...header, id: sessionId }, [
+      { type: 'user/message', seq: 0, time: 1000, data: { id: 'verify-u-1', role: 'user', content: [{ type: 'text', text: 'reading a file' }], source: { kind: 'user' } } },
+    ]);
+    local.insertArtifact(sessionId, 'verify-m-1', {
+      artifactId: 'verify-art-1',
+      blockIndex: 0,
+      kind: 'text',
+      fieldName: 'text',
+      preview: 'HEADER-VERIFY',
+      content: bodyText,
+      metadata: { blockType: 'text', sourcePath: file },
+    });
+    assert.match(local.artifact({ artifactId: 'verify-art-1', sessionId }), /HEADER-VERIFY/, 'an unchanged file reads as before');
+
+    // The file changed after capture: the reference no longer describes what was archived.
+    fs.appendFileSync(file, ' appended-after-capture');
+    assert.match(local.artifact({ artifactId: 'verify-art-1', sessionId }), /stale-reference/, 'a changed file is refused, not read');
+
+    // A partial read (`offset`/`limit`) must not become a reference: the model saw a slice.
+    local.rememberToolCall({ callId: 'call-partial', name: 'read', arguments: JSON.stringify({ path: file, offset: 10, limit: 100 }) });
+    assert.equal(local.toolPathFor({ toolCallId: 'call-partial' }), undefined, 'a sliced read records no file path');
+    local.insertArtifact(sessionId, 'partial-m-1', {
+      artifactId: 'partial-art-1',
+      blockIndex: 0,
+      kind: 'text',
+      fieldName: 'text',
+      preview: 'PARTIAL-CONTENT',
+      content: 'PARTIAL-CONTENT '.repeat(100),
+      metadata: { blockType: 'text', sourcePath: local.toolPathFor({ toolCallId: 'call-partial' }) },
+    });
+    const partialBlob = local.get(
+      'SELECT b.content_text AS blob FROM artifacts a JOIN artifact_blobs b ON b.content_hash = a.content_hash WHERE a.artifact_id = ?',
+      'partial-art-1',
+    );
+    assert.match(partialBlob.blob, /PARTIAL-CONTENT/, 'the slice is stored as a copy, not pointed at the whole file');
+  } finally {
+    local.close();
+  }
+});
+
 await checkAsync('an unreadable sessions root marks nothing deleted', async () => {
   // If the root cannot be listed, "absent from the listing" says nothing about the
   // sessions -- so the pass must decline rather than mark everything deleted. The
