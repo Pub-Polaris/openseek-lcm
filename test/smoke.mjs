@@ -1070,6 +1070,11 @@ check('doctor repairs, and a repaired archive reports no findings', () => {
   const first = store.runDoctor({ apply: true, limit: 5 });
   assert.match(first, /fts_rebuilt=/, `doctor did not rebuild the index:\n${first}`);
   assert.equal(store.ftsAvailable, true, 'the flag must be usable again after a rebuild');
+  assert.equal(
+    String(readMeta(store.db, 'search_index_version')),
+    String(INDEX_VERSION),
+    'a doctor rebuild must record the index rule version, not the schema number',
+  );
 
   // ...and the second pass converges, which is the entire point of the report.
   const second = store.runDoctor({ apply: true, limit: 5 });
