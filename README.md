@@ -1,4 +1,6 @@
 # openseek-lcm
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
+[![declauded](https://raw.githubusercontent.com/delip/declauded/main/declauded.svg)](https://github.com/delip/declauded)
 
 **中文** | [English](README.en.md) | [日本語](README.ja.md)
 
@@ -116,5 +118,12 @@ profile 里那一行的 spec 决定跑哪种代码：`link:<仓库>` 是本地�
 ## 许可
 
 MIT —— 见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。
+MITNC —— 见 [LICENSE-MITNC](LICENSE-MITNC)。
+
+## 对于`MITNC-1.0`的附加提醒……
+
+[MITNC-1.0](https://github.com/the-shop/mitnc) 不是标准的 **OSI** 开源规范。在本项目中，主许可证仍为 **MIT**；
+
+尽管如此，`MITNC-1.0` 作为附加的排除性声明/补充条件存在，亦依然用于表达对其中所列 **“指定实体”** 的 **排除意图**。它不构成对 **MIT** 的修改，也不改变任何第三方依赖按其原始许可证生效的事实。
 
 设计移植自 **Isaac Grumberg** 的 [opencode-lcm](https://github.com/Plutarch01/opencode-lcm)（MIT），即 [Lossless Context Memory](https://papers.voltropy.com/LCM) 的 OpenCode 实现。社区移植，与 DeepSeek Harness 及 OpenCode 项目无隶属或背书关系。
