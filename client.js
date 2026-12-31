@@ -52,6 +52,7 @@ window.__ModuleLoader__.load({
         retention: 'Retention',
         running: 'Running…',
         previewOnly: 'Preview only — switch to Apply to change anything.',
+        applyConfirm: 'Apply for real? This writes to the archive:',
       },
       zh: {
         title: 'openseek-lcm版本分支',
@@ -85,6 +86,7 @@ window.__ModuleLoader__.load({
         retention: '保留策略',
         running: '正在执行…',
         previewOnly: '仅预览 —— 切到「执行」才会真正改动。',
+        applyConfirm: '确定执行？这会真正写入归档：',
       },
     };
 
@@ -165,10 +167,19 @@ window.__ModuleLoader__.load({
       // `apply` is the only thing that separates a preview from a change, so the
       // mode is visible next to the buttons rather than hidden in a checkbox.
       async function runAction(action) {
+        const applyMode = state.applyMode === true;
+        if (applyMode) {
+          // "Apply" writes to the archive. Ask once, naming the action, before
+          // anything is sent; cancelling must leave the page exactly as it was.
+          const ask =
+            typeof window !== 'undefined' && typeof window.confirm === 'function'
+              ? window.confirm(`${t('applyConfirm')} ${t(action)}`)
+              : true;
+          if (!ask) return;
+        }
         setState(function (previous) {
           return Object.assign({}, previous, { running: action, output: null });
         });
-        const applyMode = state.applyMode === true;
         try {
           const response = await fetch(MAINTENANCE_ROUTE, {
             method: 'POST',

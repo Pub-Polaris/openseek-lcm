@@ -1,6 +1,6 @@
 {
   "name": "openseek-lcm",
-  "version": "0.6.9",
+  "version": "0.7.1",
   "type": "module",
   "description": "Lossless Context Memory for DeepSeek Harness: archives older session context outside the active prompt and recalls what the current turn needs.",
   "license": "MIT",
@@ -25,6 +25,9 @@
     "fts5"
   ],
   "main": "index.js",
+  "bin": {
+    "openseek-lcm-relocate": "./scripts/relocate-archive.mjs"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -37,6 +40,7 @@
     "index.js",
     "client.js",
     "lib",
+    "scripts",
     "locale",
     "cordis.patch.yml",
     "README.md",

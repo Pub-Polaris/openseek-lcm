@@ -43,6 +43,7 @@ import { deriveLogger, makeNoteFailure, readJsonBody } from './lib/host.js';
 import { createCaptureLoop } from './lib/lifecycle/capture.js';
 import { createSemanticBridge } from './lib/lifecycle/semantic.js';
 import { runMaintenanceOffThread } from './lib/maintenance/offthread.js';
+import { createMaintenanceGate } from './lib/maintenance/gate.js';
 import { messageOfEvent } from './lib/messages.js';
 import { isInjectedMessage, planRecall, resolveStepAgent } from './lib/recall.js';
 import { LcmStore } from './lib/store.js';
@@ -102,7 +103,7 @@ export function apply(ctx, config) {
   const store = new LcmStore({ config: resolved, logger });
   let storeError;
   try {
-    store.init();
+    store.init({ deferIndexRebuild: true });
     logger.info?.(`[lcm] archive ready at ${store.dbPath}`);
   } catch (error) {
     storeError = error;
@@ -124,8 +125,22 @@ export function apply(ctx, config) {
     failures,
   });
 
+  // One maintenance gate for every surface: settings route, /lcm commands and
+  // lcm_* tools. While a worker action owns the write connection, capture keeps
+  // its events in memory and retries; two maintenance jobs never overlap.
+  const maintenanceGate = createMaintenanceGate((input) =>
+    runMaintenanceOffThread({ config: resolved, ...input }),
+  );
+  const runMaintenanceTask = (input) => maintenanceGate.run(input);
+
   // Capture loop: buffer live events, flush them, and cover a session on demand.
-  const captureLoop = createCaptureLoop({ ctx, store, logger, noteFailure });
+  const captureLoop = createCaptureLoop({
+    ctx,
+    store,
+    logger,
+    noteFailure,
+    isPaused: () => maintenanceGate.isBusy(),
+  });
   const { ensureCaptured, absorb } = captureLoop;
 
   const onFailure = (operation) => (error) => noteFailure(operation, error);
@@ -161,7 +176,9 @@ export function apply(ctx, config) {
   // Semantic retrieval is optional infrastructure; see lib/lifecycle/semantic.js.
   const { semantic } = createSemanticBridge({ ctx, config: resolved, store, logger });
 
-  const toolDefinitions = storeError ? [] : buildTools({ store, ensureCaptured, config: resolved, semantic });
+  const toolDefinitions = storeError
+    ? []
+    : buildTools({ store, ensureCaptured, config: resolved, semantic, runMaintenanceTask });
 
   // ------------------------------------------------------------------ effects
   // All registrations below run synchronously inside apply(); see the file
@@ -351,7 +368,7 @@ export function apply(ctx, config) {
     try {
       ctx.inject(['commands'], (child) => {
         child.effect(
-          () => child.commands.register(buildLcmCommand({ store, ensureCaptured })),
+          () => child.commands.register(buildLcmCommand({ store, ensureCaptured, runMaintenanceTask })),
           'lcm /lcm command',
         );
       });
@@ -553,11 +570,15 @@ export function apply(ctx, config) {
               try {
                 const body = (await readJsonBody(request)) ?? {};
                 const applied = body.apply === true;
-                // Off the host's event loop: compact's VACUUM on a large archive froze
-                // every conversation while the page waited. See lib/maintenance/offthread.js.
-                const result = await runMaintenanceOffThread({ config: resolved, action: body.action, apply: applied });
+                // Off the host's event loop, under the single maintenance gate: the
+                // page's health check also asks for the structural quick_check.
+                const result = await runMaintenanceTask({
+                  action: body.action,
+                  apply: applied,
+                  integrity: body.action === 'doctor' ? true : body.integrity === true,
+                });
                 if (!result.ok) {
-                  reply(500, { ok: false, reason: result.reason });
+                  reply(result.busy ? 409 : 500, { ok: false, reason: result.reason });
                   return;
                 }
                 reply(200, { ok: true, text: result.text, applied });
@@ -576,6 +597,32 @@ export function apply(ctx, config) {
     });
   } catch (error) {
     noteFailure('register the source route', error);
+  }
+
+  // A real archive whose index belongs to an older rule set is rebuilt in the
+  // worker after activation returns, under the same maintenance gate. Capture
+  // buffers its events meanwhile; searches degrade to the read worker's
+  // fallback scans instead of blocking the host.
+  if (!storeError && store.indexRebuildPending === true) {
+    ctx.effect(() => {
+      let disposed = false;
+      runMaintenanceTask({ action: 'ensure-index', apply: true }).then((result) => {
+        if (disposed) return;
+        if (result.ok) {
+          store.statements?.clear?.();
+          store.ftsAvailable = true;
+          store.indexRebuildPending = false;
+          logger.info?.(`[lcm] search index rebuilt in the background: ${result.text ?? ''}`);
+        } else {
+          logger.warn?.(`[lcm] background index rebuild failed: ${result.reason ?? 'unknown error'}`);
+        }
+      }).catch((error) => {
+        logger.warn?.(`[lcm] background index rebuild failed: ${error?.message ?? error}`);
+      });
+      return () => {
+        disposed = true;
+      };
+    }, 'lcm background index rebuild');
   }
 
   // Lifecycle: flush buffered events, then close the database.

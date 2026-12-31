@@ -3,10 +3,12 @@
 三个零依赖套件，不需要真实 profile。需要 Node ≥ 22.5（`node:sqlite`）；Host 自带的运行时 Node 同样可用。
 
 ```powershell
-node test/smoke.mjs    # 97 项检查
-node test/recall.mjs   # 17 项检查
-node test/plugin.mjs    # 23 项检查
+node test/smoke.mjs    # 归档管线、搜索、迁移、维护
+node test/recall.mjs   # 召回决策
+node test/plugin.mjs   # 假 Cordis 宿主跑 apply() 与 HTTP 路由
 ```
+
+每个套件逐项打印 `ok`，全部通过时退出码为 0。项数以套件输出为准，不在这里写死。
 
 `test/smoke.mjs` 用合成的 Harness 形状会话事件，在一次性数据库上跑通整条归档管线。
 
@@ -14,7 +16,7 @@ node test/plugin.mjs    # 23 项检查
 
 `test/recall.mjs` 覆盖那个"最不需要真实 Harness、却最需要测试"的决策：对已注入上下文的锚点选择、拒绝续跑批次、解析所属 Agent 的三种来源（包括会抛异常的 scope）、注入边界与标记、resume note 升级恰好被消费一次，以及合并计划时不丢失该步 decision 的其余部分。
 
-`test/plugin.mjs` 是不重启而最接近实机运行的东西：它完全按加载器的方式导入 `index.js`，对一个小型假 Cordis 宿主执行 `apply()`，然后断言每个注册都发生在同步路径上、18 个工具都带可用 schema、系统提示是配置顺序上的一个非插值小节、分域监听器都以 `global: true` 订阅、实时 `session/event` 是被缓冲而非就地写入、一次工具调用会回填归档、真实的 `agent/pre-step` 分发会注入带标记的召回上下文并保留 decision 的其余部分，以及 `/lcm` 定义满足命令注册表契约（名称形状、非空描述、非空 input 提示、handler 为函数），包括注册表实际交付的 raw input 形态 —— 分隔空格包含在内。
+`test/plugin.mjs` 是不重启而最接近实机运行的东西：它完全按加载器的方式导入 `index.js`，对一个小型假 Cordis 宿主执行 `apply()`，然后断言每个注册都发生在同步路径上、19 个 `lcm_*` 工具都带可用 schema、系统提示是配置顺序上的一个非插值小节、分域监听器都以 `global: true` 订阅、实时 `session/event` 是被缓冲而非就地写入、一次工具调用会回填归档、真实的 `agent/pre-step` 分发会注入带标记的召回上下文并保留 decision 的其余部分，以及 `/lcm` 定义满足命令注册表契约（名称形状、非空描述、非空 input 提示、handler 为函数），包括注册表实际交付的 raw input 形态 —— 分隔空格包含在内。
 
 ## 线上归档读数（2026-11-14）
 

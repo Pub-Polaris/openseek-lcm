@@ -20,4 +20,6 @@
 | `lcm_retention_report` / `lcm_retention_prune` | 预览 / 执行保留策略。 |
 | `lcm_export_snapshot` / `lcm_import_snapshot` | 可移植的 JSON 快照（`merge` 或 `replace`）。 |
 
+维护类工具（`lcm_blob_gc`、`lcm_compact`、`lcm_doctor`、`lcm_retention_prune`）与 `/lcm` 的同名子命令都经过同一道维护闸门：动作在 worker 线程里用自己的连接执行，返回同样的文本；同一时刻只允许一个维护动作，期间捕获把事件留在内存缓冲并稍后写回。`lcm_doctor` 可传 `integrity: true` 额外执行 `PRAGMA quick_check`（大归档约十秒，同样在 worker 里）。
+
 每一个可见工具的 schema 都会附着在**每一次**请求上，所以这套工具每次调用都在花提示词 token。`tools.expose` 与 `tools.enabled` 就是为削减这笔开销而存在的。

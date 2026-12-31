@@ -15,22 +15,26 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 
-import { assertLocalStoreDir, resolveConfig, resolveHomeDir } from '../lib/config.js';
+import { assertLocalStoreDir, DEFAULT_CONFIG, resolveConfig, resolveHomeDir } from '../lib/config.js';
 import { SCHEMA_VERSION, openArchive, readMeta, writeMeta } from '../lib/db.js';
 import { isInjectedSourceKind } from '../lib/messages.js';
 import { compilePrivacy } from '../lib/privacy.js';
 import { renderSource, readSource, readBranchHeads, sourceRequestGuard, switchSource, checkInstallable, redactSpec, gitHubSpecAt, sameGitHubSpec, looksLikeRepo } from '../lib/source.js';
 import { buildLcmCommand } from '../lib/commands.js';
 import { runMaintenance } from '../lib/maintenance.js';
+import { createMaintenanceGate } from '../lib/maintenance/gate.js';
 import { runMaintenanceOffThread } from '../lib/maintenance/offthread.js';
+import { createCaptureLoop } from '../lib/lifecycle/capture.js';
 import { confidenceFor, provenanceOf } from '../lib/ranking.js';
 import { INDEX_VERSION, indexCanRepresentRun } from '../lib/text.js';
 import { LcmStore } from '../lib/store.js';
 import { buildTools } from '../lib/tools.js';
 import { cosine, cosineStored, fingerprintOf, packVector, unpackVector } from '../lib/vectors.js';
 import { buildFtsQuery, buildSnippet, explodeForIndex, gramsOf, hashContent, headTail, runsOf, truncate, unindexableRuns } from '../lib/text.js';
+import { readOverlayStoreDir, relocateArchive, rewriteOverlayStoreDir } from '../scripts/relocate-archive.mjs';
 import { makeTempDir } from './helpers/temp.mjs';
 
 const dir = makeTempDir('dsh-lcm-smoke-');
@@ -3167,6 +3171,425 @@ check('a stale session id in the FTS shadow table cannot hide a hit', () => {
     local.run("UPDATE message_fts SET session_id = 'session-drifted' WHERE message_id = 'fts-u-1'");
     const hits = local.grep({ query: 'FTSOWNERMARKER', sessionId, scope: 'session', limit: 5 });
     assert.ok(Array.isArray(hits) && hits.length > 0, 'the row is still found through its owner row');
+  } finally {
+    local.close();
+  }
+});
+
+function flatConfigKeys(value, prefix = '') {
+  const keys = [];
+  for (const [key, child] of Object.entries(value)) {
+    const full = prefix ? `${prefix}.${key}` : key;
+    if (child && typeof child === 'object' && !Array.isArray(child)) keys.push(...flatConfigKeys(child, full));
+    else keys.push(full);
+  }
+  return keys;
+}
+
+check('docs/config.md documents every DEFAULT_CONFIG key by its full path', () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const doc = fs.readFileSync(path.join(repoRoot, 'docs', 'config.md'), 'utf8');
+  const missing = flatConfigKeys(DEFAULT_CONFIG).filter((key) => !doc.includes(`\`${key}\``));
+  assert.deepEqual(missing, [], `docs/config.md is missing: ${missing.join(', ')}`);
+});
+
+check('relative links in the shipped docs resolve', () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const docsDir = path.join(repoRoot, 'docs');
+  const files = [
+    path.join(repoRoot, 'ROADMAP.md'),
+    ...fs.readdirSync(repoRoot).filter((name) => /^README.*\.md$/i.test(name)).map((name) => path.join(repoRoot, name)),
+    ...fs.readdirSync(docsDir).filter((name) => name.endsWith('.md')).map((name) => path.join(docsDir, name)),
+  ];
+  const dead = [];
+  for (const file of files) {
+    const text = fs.readFileSync(file, 'utf8');
+    for (const match of text.matchAll(/\]\(([^)\s]+)\)/g)) {
+      const target = match[1];
+      if (!target || /^(https?:|mailto:|#)/i.test(target)) continue;
+      const clean = target.split('#')[0];
+      if (!clean) continue;
+      const resolved = path.resolve(path.dirname(file), decodeURIComponent(clean));
+      if (!fs.existsSync(resolved)) dead.push(`${path.relative(repoRoot, file)} -> ${clean}`);
+    }
+  }
+  assert.deepEqual(dead, [], `dead relative links:\n${dead.join('\n')}`);
+});
+
+await checkAsync('relocate-archive copies a consistent archive and switches the overlay', async () => {
+  const dir = makeTempDir('dsh-lcm-relocate-');
+  const from = path.join(dir, 'from');
+  const to = path.join(dir, 'to');
+  const config = path.join(dir, 'cordis.patch.yml');
+  fs.mkdirSync(from, { recursive: true });
+  const local = new LcmStore({ config: resolveConfig({ storeDir: from }, { homeDir: dir }), logger });
+  local.init();
+  local.capture({ ...header, id: 'session-relocate' }, [
+    {
+      type: 'user/message',
+      seq: 1,
+      time: 1000,
+      data: { id: 'rel-u1', role: 'user', content: [{ type: 'text', text: 'RELOCATEMARKER body' }], source: { kind: 'user' } },
+    },
+  ]);
+  const sourceCounts = {};
+  for (const table of ['sessions', 'messages', 'summary_nodes', 'artifacts', 'artifact_blobs', 'events']) {
+    sourceCounts[table] = local.get(`SELECT COUNT(*) AS n FROM ${table}`).n;
+  }
+  local.close();
+  assert.ok(fs.statSync(path.join(from, 'lcm.db')).size > 0);
+  assert.ok(!(fs.existsSync(path.join(from, 'lcm.db-wal')) && fs.statSync(path.join(from, 'lcm.db-wal')).size > 0), 'closed source has no non-empty WAL');
+
+  fs.writeFileSync(
+    config,
+    ['- id: lcm', '  name: openseek-lcm', '  config:', "    storeDir: 'G:/old/place'", '    source:', '      allowModeSwitch: true', '- id: other', '  name: other-plugin', ''].join('\n'),
+    'utf8',
+  );
+  const before = fs.readFileSync(config, 'utf8');
+  assert.equal(readOverlayStoreDir(before), 'G:/old/place');
+
+  const dry = await relocateArchive({ from, to, config, apply: false });
+  assert.equal(dry.dryRun, true);
+  assert.equal(fs.existsSync(path.join(to, 'lcm.db')), false, 'a dry run creates nothing');
+  assert.equal(fs.readFileSync(config, 'utf8'), before, 'a dry run does not touch the overlay');
+
+  const logs = [];
+  const result = await relocateArchive({ from, to, config, apply: true, log: (line) => logs.push(line) });
+  assert.equal(result.ok, true);
+  assert.equal(result.db, path.join(to, 'lcm.db'));
+  for (const [table, count] of Object.entries(sourceCounts)) {
+    assert.equal(result.counts[table], count, `row count survives for ${table}`);
+  }
+  assert.ok(fs.existsSync(path.join(from, 'lcm.db')), 'the source database is kept as rollback');
+
+  const copy = new DatabaseSync(path.join(to, 'lcm.db'), { readOnly: true });
+  try {
+    const check = copy.prepare('PRAGMA integrity_check').get();
+    assert.equal(Object.values(check)[0], 'ok');
+    assert.equal(copy.prepare('SELECT COUNT(*) AS n FROM messages').get().n, sourceCounts.messages);
+  } finally {
+    copy.close();
+  }
+
+  const after = fs.readFileSync(config, 'utf8');
+  assert.equal(after.charCodeAt(0) === 0xfeff, false, 'overlay stays BOM-free');
+  assert.equal(after.includes('\r'), false, 'overlay keeps LF line endings');
+  assert.ok(after.includes(`storeDir: '${to.replace(/\\/g, '/')}'`), 'lcm storeDir points at the copy');
+  assert.ok(after.includes('- id: other\n  name: other-plugin'), 'other rows are untouched');
+  assert.equal(readOverlayStoreDir(after), to.replace(/\\/g, '/'));
+  assert.ok(fs.readdirSync(dir).some((name) => name.startsWith('cordis.patch.yml.bak-relocate-')), 'the overlay was backed up first');
+
+  // Refusals: UNC destination, same directory, existing target, non-empty WAL offline.
+  await assert.rejects(() => relocateArchive({ from, to: '//server/share/lcm' }), /local path|UNC/);
+  await assert.rejects(() => relocateArchive({ from, to: from }), /same directory/);
+  await assert.rejects(() => relocateArchive({ from, to }), /already has lcm\.db/);
+  fs.writeFileSync(path.join(from, 'lcm.db-wal'), 'unflushed');
+  await assert.rejects(() => relocateArchive({ from, to: path.join(dir, 'to2'), apply: true }), /non-empty lcm\.db-wal/);
+  fs.rmSync(path.join(from, 'lcm.db-wal'), { force: true });
+});
+
+check('overlay rewriting handles missing storeDir, missing config and bad shapes', () => {
+  const replaced = rewriteOverlayStoreDir(
+    "- id: lcm\n  name: openseek-lcm\n  config:\n    storeDir: '/old'\n    source:\n      allowModeSwitch: true\n- id: other\n",
+    'E:\\new\\dir',
+  );
+  assert.equal(replaced.replaced, true);
+  assert.ok(replaced.text.includes("    storeDir: 'E:/new/dir'\n    source:\n      allowModeSwitch: true\n"), 'nested keys stay intact');
+
+  const inserted = rewriteOverlayStoreDir(
+    '- id: lcm\n  name: openseek-lcm\n  config:\n    source:\n      allowModeSwitch: true\n',
+    'E:\\new\\dir',
+  );
+  assert.equal(inserted.replaced, false);
+  assert.ok(inserted.text.includes("  config:\n    storeDir: 'E:/new/dir'\n    source:"), 'storeDir joins the existing config block');
+
+  const noConfig = rewriteOverlayStoreDir('- id: lcm\n  name: openseek-lcm\n', 'E:\\x');
+  assert.ok(noConfig.text.includes("  config:\n    storeDir: 'E:/x'\n"), 'a missing config block is created');
+
+  assert.throws(() => rewriteOverlayStoreDir('- id: other\n  name: x\n', 'E:\\x'), /no `- id: lcm` row/);
+  assert.throws(() => rewriteOverlayStoreDir('\uFEFF- id: lcm\n', 'E:\\x'), /BOM/);
+});
+
+check('archive connections share the tuned pragma policy', () => {
+  const dir = makeTempDir('dsh-lcm-pragma-');
+  const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
+  local.init();
+  try {
+    const pragma = (name) => Object.values(local.get(`PRAGMA ${name}`))[0];
+    assert.equal(pragma('journal_mode'), 'wal');
+    assert.equal(pragma('synchronous'), 1, 'NORMAL');
+    assert.equal(pragma('foreign_keys'), 1);
+    assert.equal(pragma('busy_timeout'), 15000);
+    assert.equal(pragma('temp_store'), 2, 'MEMORY');
+    assert.equal(pragma('cache_size'), -65536);
+    assert.equal(pragma('mmap_size'), 268435456);
+  } finally {
+    local.close();
+  }
+});
+
+await checkAsync('the maintenance gate allows one action at a time and releases on failure', async () => {
+  let release;
+  let active = 0;
+  let maxActive = 0;
+  const transitions = [];
+  const gate = createMaintenanceGate(async (input) => {
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    if (input.action === 'slow') await new Promise((resolve) => { release = resolve; });
+    active -= 1;
+    return { ok: true, text: input.action };
+  });
+  gate.onChange((action) => transitions.push(action));
+  const first = gate.run({ action: 'slow', apply: false });
+  assert.equal(gate.isBusy(), true);
+  assert.equal(gate.current(), 'slow');
+  const second = await gate.run({ action: 'other', apply: false });
+  assert.equal(second.ok, false);
+  assert.equal(second.busy, true);
+  assert.match(second.reason, /maintenance already running: slow/);
+  assert.equal(gate.isBusy(), true);
+  release();
+  assert.deepEqual(await first, { ok: true, text: 'slow' });
+  assert.equal(gate.isBusy(), false);
+  assert.equal(maxActive, 1, 'the second call never reached the runner');
+  assert.deepEqual(transitions, ['slow', null]);
+
+  const failing = createMaintenanceGate(async () => { throw new Error('boom'); });
+  const failed = await failing.run({ action: 'x' });
+  assert.equal(failed.ok, false);
+  assert.match(failed.reason, /boom/);
+  assert.equal(failing.isBusy(), false, 'a throwing runner still releases the gate');
+});
+
+await checkAsync('capture defers while maintenance runs and keeps every event', async () => {
+  let paused = false;
+  const captured = [];
+  const stub = {
+    ready: true,
+    capture(_header, events) {
+      captured.push(events.map((event) => event.seq));
+      return { captured: 0 };
+    },
+  };
+  const loop = createCaptureLoop({ ctx: {}, store: stub, logger: {}, noteFailure: () => {}, isPaused: () => paused });
+  loop.absorb({ id: 'session-pause', header: { id: 'session-pause' } }, { type: 'user/message', seq: 1, time: 1000 });
+  paused = true;
+  loop.flushPending();
+  assert.equal(captured.length, 0, 'nothing is written while the maintenance gate is busy');
+  paused = false;
+  loop.flushPending();
+  assert.deepEqual(captured, [[1]], 'the buffered event survives until the gate releases');
+  loop.stop();
+  assert.equal(captured.length, 1, 'no duplicate flush');
+});
+
+await checkAsync('maintenance tools go through the injected off-thread runner', async () => {
+  const dir = makeTempDir('dsh-lcm-maint-tool-');
+  const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
+  local.init();
+  try {
+    const calls = [];
+    let reply = { ok: true, text: 'done' };
+    const tools = buildTools({
+      store: local,
+      ensureCaptured: async () => {},
+      config: local.config,
+      runMaintenanceTask: async (options) => {
+        calls.push(options);
+        return reply;
+      },
+    });
+    const byName = (name) => tools.find((tool) => tool.name === name);
+    assert.equal(await byName('lcm_compact').execute({ apply: false, limit: 3 }), 'done');
+    assert.equal(calls.at(-1).action, 'compact');
+    assert.equal(calls.at(-1).apply, false);
+    assert.equal(calls.at(-1).limit, 3);
+    await byName('lcm_doctor').execute({ apply: false, integrity: true, reindex: true });
+    assert.equal(calls.at(-1).action, 'doctor');
+    assert.equal(calls.at(-1).integrity, true);
+    assert.equal(calls.at(-1).reindex, true);
+    reply = { ok: false, busy: true, reason: 'maintenance already running: compact' };
+    assert.match(await byName('lcm_blob_gc').execute({ apply: true }), /maintenance already running/);
+    assert.equal(calls.at(-1).action, 'gc');
+  } finally {
+    local.close();
+  }
+});
+
+check('doctor can run the structural quick_check', () => {
+  const dir = makeTempDir('dsh-lcm-doctor-integrity-');
+  const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
+  local.init();
+  try {
+    local.capture({ ...header, id: 'session-integrity' }, [
+      {
+        type: 'user/message',
+        seq: 1,
+        time: 1000,
+        data: { id: 'integrity-u1', role: 'user', content: [{ type: 'text', text: 'integrity probe' }], source: { kind: 'user' } },
+      },
+    ]);
+    const text = local.runDoctor({ integrity: true });
+    assert.match(text, /^integrity=ok$/m, `doctor did not report integrity=ok:\n${text}`);
+  } finally {
+    local.close();
+  }
+});
+
+check('summary rebuild is incremental on append and equals a full rebuild', () => {
+  const dir = makeTempDir('dsh-lcm-summary-incremental-');
+  const local = new LcmStore({
+    config: resolveConfig({ storeDir: dir, freshTailMessages: 0 }, { homeDir: dir }),
+    logger,
+  });
+  local.init();
+  try {
+    const sessionId = 'session-summary-incremental';
+    const user = (seq) => ({
+      type: 'user/message',
+      seq,
+      time: 1000 + seq,
+      data: {
+        id: `incr-u-${seq}`,
+        role: 'user',
+        content: [{ type: 'text', text: `incremental message ${seq} about retriever ranks` }],
+        source: { kind: 'user' },
+      },
+    });
+    local.capture({ ...header, id: sessionId }, Array.from({ length: 18 }, (_, index) => user(index + 1)));
+    const first = local.buildSummaries(sessionId);
+    assert.equal(first.rebuilt, true);
+    const initialCount = local.get('SELECT COUNT(*) AS n FROM summary_nodes WHERE session_id = ?', sessionId).n;
+    assert.ok(initialCount >= 4);
+
+    local.capture({ ...header, id: sessionId }, [user(19), user(20)]);
+    const appended = local.buildSummaries(sessionId);
+    assert.equal(appended.rebuilt, true);
+    assert.ok(appended.nodes >= 1 && appended.nodes < initialCount, `expected a right-edge rewrite, wrote ${appended.nodes} of ${initialCount} nodes`);
+
+    const snapshot = () => ({
+      nodes: local.all(
+        'SELECT node_id, level, node_kind, start_seq, end_seq, message_ids_json, summary_text, strategy FROM summary_nodes WHERE session_id = ? ORDER BY node_id',
+        sessionId,
+      ),
+      edges: local.all(
+        'SELECT parent_id, child_id, child_position FROM summary_edges WHERE session_id = ? ORDER BY parent_id, child_id',
+        sessionId,
+      ),
+      fts: local.all('SELECT node_id, content FROM summary_fts WHERE session_id = ? ORDER BY node_id', sessionId),
+    });
+    const incremental = snapshot();
+    assert.equal(incremental.fts.length, incremental.nodes.length, 'one FTS row per node after the incremental pass');
+    assert.equal(local.get('SELECT COUNT(*) AS n FROM summary_fts WHERE session_id = ?', sessionId).n, incremental.nodes.length);
+
+    local.buildSummaries(sessionId, { force: true });
+    assert.deepEqual(snapshot(), incremental, 'incremental result must equal a forced full rebuild');
+
+    // A removed message is no longer a pure append: the full path must run and
+    // converge on the same rows a forced rebuild produces.
+    local.run('UPDATE messages SET deleted_at = ? WHERE message_id = ?', Date.now(), 'incr-u-1');
+    const afterDelete = local.buildSummaries(sessionId);
+    assert.equal(afterDelete.rebuilt, true);
+    const afterDeleteSnapshot = snapshot();
+    local.buildSummaries(sessionId, { force: true });
+    assert.deepEqual(snapshot(), afterDeleteSnapshot, 'a shrink falls back to a full rebuild that still matches');
+  } finally {
+    local.close();
+  }
+});
+
+await checkAsync('grepAsync returns the same hits as grep, including both fallback scans', async () => {
+  const dir = makeTempDir('dsh-lcm-grep-async-');
+  const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
+  local.init();
+  try {
+    const sessionId = 'session-grep-async';
+    const body = `${'开头'.repeat(300)} ZEBRAFISHTOKEN ${'结尾'.repeat(300)}`;
+    local.capture({ ...header, id: sessionId }, [
+      {
+        type: 'user/message',
+        seq: 0,
+        time: 1000,
+        data: { id: 'ga-u1', role: 'user', content: [{ type: 'text', text: body }], source: { kind: 'user' } },
+      },
+      {
+        type: 'user/message',
+        seq: 1,
+        time: 1001,
+        data: {
+          id: 'ga-u2',
+          role: 'user',
+          content: [{ type: 'text', text: 'ordinary message with RAREWORDALPHA and 上下文 marker' }],
+          source: { kind: 'user' },
+        },
+      },
+    ]);
+    const strip = (list) =>
+      Array.isArray(list) ? list.map(({ score: _score, ...rest }) => rest) : list;
+    for (const query of ['ZEBRAFISHTOKEN', 'RAREWORDALPHA', '上下文', '上']) {
+      for (const allowScan of [true, false]) {
+        const sync = local.grep({ query, sessionId, scope: 'session', limit: 5, allowScan });
+        const asyncHits = await local.grepAsync({ query, sessionId, scope: 'session', limit: 5, allowScan });
+        assert.deepEqual(
+          strip(asyncHits),
+          strip(sync),
+          `grepAsync differs from grep for query=${query} allowScan=${allowScan}`,
+        );
+      }
+    }
+    const asyncBody = await local.grepAsync({ query: 'ZEBRAFISHTOKEN', sessionId, scope: 'session', limit: 5 });
+    assert.equal(asyncBody.length, 1);
+    assert.equal(asyncBody[0].via, 'artifact-body', 'the worker scan answers with the same provenance');
+    assert.ok(local._fallbackReader, 'the read-only worker was used');
+    local.close();
+    assert.equal(local._fallbackReader, undefined, 'close terminates the read worker');
+  } finally {
+    local.close();
+  }
+});
+
+await checkAsync('a stale search index is rebuilt in the worker instead of blocking init', async () => {
+  const dir = makeTempDir('dsh-lcm-defer-index-');
+  const config = resolveConfig({ storeDir: dir }, { homeDir: dir });
+  const seed = new LcmStore({ config, logger });
+  seed.init();
+  seed.capture({ ...header, id: 'session-defer' }, [
+    {
+      type: 'user/message',
+      seq: 1,
+      time: 1000,
+      data: {
+        id: 'defer-u1',
+        role: 'user',
+        content: [{ type: 'text', text: 'DEFERINDEXMARKER lives here' }],
+        source: { kind: 'user' },
+      },
+    },
+  ]);
+  writeMeta(seed.db, 'search_index_version', 'old-rules');
+  seed.close();
+
+  const local = new LcmStore({ config, logger });
+  local.init({ deferIndexRebuild: true });
+  try {
+    assert.equal(local.indexRebuildPending, true, 'init defers instead of rebuilding on the host thread');
+    assert.equal(local.ftsAvailable, false);
+    assert.equal(String(readMeta(local.db, 'search_index_version')), 'old-rules', 'the marker is left for the worker');
+    const during = await local.grepAsync({ query: 'DEFERINDEXMARKER', sessionId: 'session-defer', scope: 'session', limit: 5 });
+    assert.ok(Array.isArray(during) && during.length === 1, 'the read worker answers while the index is unavailable');
+
+    const result = await runMaintenanceOffThread({ config, action: 'ensure-index', apply: true });
+    assert.equal(result.ok, true, `ensure-index failed: ${result.reason ?? ''}`);
+    assert.match(result.text, new RegExp(`index_version=${INDEX_VERSION}`));
+    assert.equal(String(readMeta(local.db, 'search_index_version')), String(INDEX_VERSION), 'the worker stamped the new index rules');
+    assert.equal(local.get('SELECT COUNT(*) AS n FROM message_fts')?.n, 1, 'the rebuilt index holds the message');
+
+    local.statements.clear();
+    local.ftsAvailable = true;
+    local.indexRebuildPending = false;
+    const after = await local.grepAsync({ query: 'DEFERINDEXMARKER', sessionId: 'session-defer', scope: 'session', limit: 5 });
+    assert.equal(after.length, 1, 'indexed search works again once the worker is done');
   } finally {
     local.close();
   }
