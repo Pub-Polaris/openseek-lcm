@@ -2236,6 +2236,29 @@ await checkAsync('a file reference is verified against the file, and a partial r
       'partial-art-1',
     );
     assert.match(partialBlob.blob, /PARTIAL-CONTENT/, 'the slice is stored as a copy, not pointed at the whole file');
+
+    // A referenced file beyond the size cap is refused, not opened at all.
+    // A sparse file keeps the fixture cheap while reporting a 64 MiB+ size.
+    const hugeFile = path.join(dir, 'huge.log');
+    const hugeFd = fs.openSync(hugeFile, 'w');
+    fs.closeSync(hugeFd);
+    fs.truncateSync(hugeFile, 64 * 1024 * 1024 + 1024);
+    try {
+      local.insertArtifact(sessionId, 'huge-m-1', {
+        artifactId: 'huge-art-1',
+        blockIndex: 0,
+        kind: 'text',
+        fieldName: 'text',
+        preview: 'HUGE-REFERENCE',
+        content: 'HUGE-REFERENCE body',
+        metadata: { blockType: 'text', sourcePath: hugeFile },
+      });
+      const huge = local.artifact({ artifactId: 'huge-art-1', sessionId });
+      assert.match(huge, /reference-too-large/, 'an oversized referenced file is refused');
+      assert.match(huge, /limit 67108864/, 'the refusal names the limit');
+    } finally {
+      fs.rmSync(hugeFile, { force: true });
+    }
   } finally {
     local.close();
   }
