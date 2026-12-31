@@ -100,6 +100,7 @@ plugin_manager { action: install_bundle, target: "openseek-lcm" }
 | [docs/mapping.md](docs/mapping.md) | OpenCode の拡張点 → Harness の相当物 |
 | [docs/verification.md](docs/verification.md) | 3 つのスイート、実測値、整理の順序 |
 | [docs/performance.md](docs/performance.md) | 性能の実測値と候補の最適化 |
+| [docs/research/2027-01-lcm-retrieval-research.md](docs/research/2027-01-lcm-retrieval-research.md) | 研究レポート：LCM の10か月後（[DOCX](docs/research/2027-01-lcm-retrieval-research.docx)） |
 | [docs/limitations.md](docs/limitations.md) | 既知の制限 |
 | [docs/archive-relocation.md](docs/archive-relocation.md) | アーカイブの別ドライブへの移設と検証 |
 | [docs/upstream-9713.md](docs/upstream-9713.md) | 予約: 1 会話につき 1 ディレクトリ |

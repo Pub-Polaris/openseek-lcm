@@ -100,6 +100,7 @@ Two entry points: the settings page (**Plugins → openseek-lcm branches**, whic
 | [docs/mapping.md](docs/mapping.md) | OpenCode extension points → their Harness equivalents |
 | [docs/verification.md](docs/verification.md) | The three suites, live readings, cleanup order |
 | [docs/performance.md](docs/performance.md) | Performance readings and candidate optimizations |
+| [docs/research/2027-01-lcm-retrieval-research.md](docs/research/2027-01-lcm-retrieval-research.md) | Research report: LCM ten months later ([DOCX](docs/research/2027-01-lcm-retrieval-research.docx)) |
 | [docs/limitations.md](docs/limitations.md) | Known limitations |
 | [docs/archive-relocation.md](docs/archive-relocation.md) | Relocating the archive to another drive, with verification |
 | [docs/upstream-9713.md](docs/upstream-9713.md) | Reserved: one directory per conversation |
