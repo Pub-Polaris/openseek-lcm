@@ -103,7 +103,7 @@ export function apply(ctx, config) {
   const store = new LcmStore({ config: resolved, logger });
   let storeError;
   try {
-    store.init();
+    store.init({ deferIndexRebuild: true });
     logger.info?.(`[lcm] archive ready at ${store.dbPath}`);
   } catch (error) {
     storeError = error;
@@ -597,6 +597,32 @@ export function apply(ctx, config) {
     });
   } catch (error) {
     noteFailure('register the source route', error);
+  }
+
+  // A real archive whose index belongs to an older rule set is rebuilt in the
+  // worker after activation returns, under the same maintenance gate. Capture
+  // buffers its events meanwhile; searches degrade to the read worker's
+  // fallback scans instead of blocking the host.
+  if (!storeError && store.indexRebuildPending === true) {
+    ctx.effect(() => {
+      let disposed = false;
+      runMaintenanceTask({ action: 'ensure-index', apply: true }).then((result) => {
+        if (disposed) return;
+        if (result.ok) {
+          store.statements?.clear?.();
+          store.ftsAvailable = true;
+          store.indexRebuildPending = false;
+          logger.info?.(`[lcm] search index rebuilt in the background: ${result.text ?? ''}`);
+        } else {
+          logger.warn?.(`[lcm] background index rebuild failed: ${result.reason ?? 'unknown error'}`);
+        }
+      }).catch((error) => {
+        logger.warn?.(`[lcm] background index rebuild failed: ${error?.message ?? error}`);
+      });
+      return () => {
+        disposed = true;
+      };
+    }, 'lcm background index rebuild');
   }
 
   // Lifecycle: flush buffered events, then close the database.

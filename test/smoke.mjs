@@ -3437,5 +3437,163 @@ check('doctor can run the structural quick_check', () => {
   }
 });
 
+check('summary rebuild is incremental on append and equals a full rebuild', () => {
+  const dir = makeTempDir('dsh-lcm-summary-incremental-');
+  const local = new LcmStore({
+    config: resolveConfig({ storeDir: dir, freshTailMessages: 0 }, { homeDir: dir }),
+    logger,
+  });
+  local.init();
+  try {
+    const sessionId = 'session-summary-incremental';
+    const user = (seq) => ({
+      type: 'user/message',
+      seq,
+      time: 1000 + seq,
+      data: {
+        id: `incr-u-${seq}`,
+        role: 'user',
+        content: [{ type: 'text', text: `incremental message ${seq} about retriever ranks` }],
+        source: { kind: 'user' },
+      },
+    });
+    local.capture({ ...header, id: sessionId }, Array.from({ length: 18 }, (_, index) => user(index + 1)));
+    const first = local.buildSummaries(sessionId);
+    assert.equal(first.rebuilt, true);
+    const initialCount = local.get('SELECT COUNT(*) AS n FROM summary_nodes WHERE session_id = ?', sessionId).n;
+    assert.ok(initialCount >= 4);
+
+    local.capture({ ...header, id: sessionId }, [user(19), user(20)]);
+    const appended = local.buildSummaries(sessionId);
+    assert.equal(appended.rebuilt, true);
+    assert.ok(appended.nodes >= 1 && appended.nodes < initialCount, `expected a right-edge rewrite, wrote ${appended.nodes} of ${initialCount} nodes`);
+
+    const snapshot = () => ({
+      nodes: local.all(
+        'SELECT node_id, level, node_kind, start_seq, end_seq, message_ids_json, summary_text, strategy FROM summary_nodes WHERE session_id = ? ORDER BY node_id',
+        sessionId,
+      ),
+      edges: local.all(
+        'SELECT parent_id, child_id, child_position FROM summary_edges WHERE session_id = ? ORDER BY parent_id, child_id',
+        sessionId,
+      ),
+      fts: local.all('SELECT node_id, content FROM summary_fts WHERE session_id = ? ORDER BY node_id', sessionId),
+    });
+    const incremental = snapshot();
+    assert.equal(incremental.fts.length, incremental.nodes.length, 'one FTS row per node after the incremental pass');
+    assert.equal(local.get('SELECT COUNT(*) AS n FROM summary_fts WHERE session_id = ?', sessionId).n, incremental.nodes.length);
+
+    local.buildSummaries(sessionId, { force: true });
+    assert.deepEqual(snapshot(), incremental, 'incremental result must equal a forced full rebuild');
+
+    // A removed message is no longer a pure append: the full path must run and
+    // converge on the same rows a forced rebuild produces.
+    local.run('UPDATE messages SET deleted_at = ? WHERE message_id = ?', Date.now(), 'incr-u-1');
+    const afterDelete = local.buildSummaries(sessionId);
+    assert.equal(afterDelete.rebuilt, true);
+    const afterDeleteSnapshot = snapshot();
+    local.buildSummaries(sessionId, { force: true });
+    assert.deepEqual(snapshot(), afterDeleteSnapshot, 'a shrink falls back to a full rebuild that still matches');
+  } finally {
+    local.close();
+  }
+});
+
+await checkAsync('grepAsync returns the same hits as grep, including both fallback scans', async () => {
+  const dir = makeTempDir('dsh-lcm-grep-async-');
+  const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
+  local.init();
+  try {
+    const sessionId = 'session-grep-async';
+    const body = `${'开头'.repeat(300)} ZEBRAFISHTOKEN ${'结尾'.repeat(300)}`;
+    local.capture({ ...header, id: sessionId }, [
+      {
+        type: 'user/message',
+        seq: 0,
+        time: 1000,
+        data: { id: 'ga-u1', role: 'user', content: [{ type: 'text', text: body }], source: { kind: 'user' } },
+      },
+      {
+        type: 'user/message',
+        seq: 1,
+        time: 1001,
+        data: {
+          id: 'ga-u2',
+          role: 'user',
+          content: [{ type: 'text', text: 'ordinary message with RAREWORDALPHA and 上下文 marker' }],
+          source: { kind: 'user' },
+        },
+      },
+    ]);
+    const strip = (list) =>
+      Array.isArray(list) ? list.map(({ score: _score, ...rest }) => rest) : list;
+    for (const query of ['ZEBRAFISHTOKEN', 'RAREWORDALPHA', '上下文', '上']) {
+      for (const allowScan of [true, false]) {
+        const sync = local.grep({ query, sessionId, scope: 'session', limit: 5, allowScan });
+        const asyncHits = await local.grepAsync({ query, sessionId, scope: 'session', limit: 5, allowScan });
+        assert.deepEqual(
+          strip(asyncHits),
+          strip(sync),
+          `grepAsync differs from grep for query=${query} allowScan=${allowScan}`,
+        );
+      }
+    }
+    const asyncBody = await local.grepAsync({ query: 'ZEBRAFISHTOKEN', sessionId, scope: 'session', limit: 5 });
+    assert.equal(asyncBody.length, 1);
+    assert.equal(asyncBody[0].via, 'artifact-body', 'the worker scan answers with the same provenance');
+    assert.ok(local._fallbackReader, 'the read-only worker was used');
+    local.close();
+    assert.equal(local._fallbackReader, undefined, 'close terminates the read worker');
+  } finally {
+    local.close();
+  }
+});
+
+await checkAsync('a stale search index is rebuilt in the worker instead of blocking init', async () => {
+  const dir = makeTempDir('dsh-lcm-defer-index-');
+  const config = resolveConfig({ storeDir: dir }, { homeDir: dir });
+  const seed = new LcmStore({ config, logger });
+  seed.init();
+  seed.capture({ ...header, id: 'session-defer' }, [
+    {
+      type: 'user/message',
+      seq: 1,
+      time: 1000,
+      data: {
+        id: 'defer-u1',
+        role: 'user',
+        content: [{ type: 'text', text: 'DEFERINDEXMARKER lives here' }],
+        source: { kind: 'user' },
+      },
+    },
+  ]);
+  writeMeta(seed.db, 'search_index_version', 'old-rules');
+  seed.close();
+
+  const local = new LcmStore({ config, logger });
+  local.init({ deferIndexRebuild: true });
+  try {
+    assert.equal(local.indexRebuildPending, true, 'init defers instead of rebuilding on the host thread');
+    assert.equal(local.ftsAvailable, false);
+    assert.equal(String(readMeta(local.db, 'search_index_version')), 'old-rules', 'the marker is left for the worker');
+    const during = await local.grepAsync({ query: 'DEFERINDEXMARKER', sessionId: 'session-defer', scope: 'session', limit: 5 });
+    assert.ok(Array.isArray(during) && during.length === 1, 'the read worker answers while the index is unavailable');
+
+    const result = await runMaintenanceOffThread({ config, action: 'ensure-index', apply: true });
+    assert.equal(result.ok, true, `ensure-index failed: ${result.reason ?? ''}`);
+    assert.match(result.text, new RegExp(`index_version=${INDEX_VERSION}`));
+    assert.equal(String(readMeta(local.db, 'search_index_version')), String(INDEX_VERSION), 'the worker stamped the new index rules');
+    assert.equal(local.get('SELECT COUNT(*) AS n FROM message_fts')?.n, 1, 'the rebuilt index holds the message');
+
+    local.statements.clear();
+    local.ftsAvailable = true;
+    local.indexRebuildPending = false;
+    const after = await local.grepAsync({ query: 'DEFERINDEXMARKER', sessionId: 'session-defer', scope: 'session', limit: 5 });
+    assert.equal(after.length, 1, 'indexed search works again once the worker is done');
+  } finally {
+    local.close();
+  }
+});
+
 process.stdout.write(failures === 0 ? '\nall checks passed\n' : `\n${failures} check(s) failed\n`);
 process.exit(failures === 0 ? 0 : 1);
