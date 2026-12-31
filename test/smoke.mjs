@@ -25,7 +25,9 @@ import { compilePrivacy } from '../lib/privacy.js';
 import { renderSource, readSource, readBranchHeads, sourceRequestGuard, switchSource, checkInstallable, redactSpec, gitHubSpecAt, sameGitHubSpec, looksLikeRepo } from '../lib/source.js';
 import { buildLcmCommand } from '../lib/commands.js';
 import { runMaintenance } from '../lib/maintenance.js';
+import { createMaintenanceGate } from '../lib/maintenance/gate.js';
 import { runMaintenanceOffThread } from '../lib/maintenance/offthread.js';
+import { createCaptureLoop } from '../lib/lifecycle/capture.js';
 import { confidenceFor, provenanceOf } from '../lib/ranking.js';
 import { INDEX_VERSION, indexCanRepresentRun } from '../lib/text.js';
 import { LcmStore } from '../lib/store.js';
@@ -3306,6 +3308,133 @@ check('overlay rewriting handles missing storeDir, missing config and bad shapes
 
   assert.throws(() => rewriteOverlayStoreDir('- id: other\n  name: x\n', 'E:\\x'), /no `- id: lcm` row/);
   assert.throws(() => rewriteOverlayStoreDir('\uFEFF- id: lcm\n', 'E:\\x'), /BOM/);
+});
+
+check('archive connections share the tuned pragma policy', () => {
+  const dir = makeTempDir('dsh-lcm-pragma-');
+  const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
+  local.init();
+  try {
+    const pragma = (name) => Object.values(local.get(`PRAGMA ${name}`))[0];
+    assert.equal(pragma('journal_mode'), 'wal');
+    assert.equal(pragma('synchronous'), 1, 'NORMAL');
+    assert.equal(pragma('foreign_keys'), 1);
+    assert.equal(pragma('busy_timeout'), 15000);
+    assert.equal(pragma('temp_store'), 2, 'MEMORY');
+    assert.equal(pragma('cache_size'), -65536);
+    assert.equal(pragma('mmap_size'), 268435456);
+  } finally {
+    local.close();
+  }
+});
+
+await checkAsync('the maintenance gate allows one action at a time and releases on failure', async () => {
+  let release;
+  let active = 0;
+  let maxActive = 0;
+  const transitions = [];
+  const gate = createMaintenanceGate(async (input) => {
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    if (input.action === 'slow') await new Promise((resolve) => { release = resolve; });
+    active -= 1;
+    return { ok: true, text: input.action };
+  });
+  gate.onChange((action) => transitions.push(action));
+  const first = gate.run({ action: 'slow', apply: false });
+  assert.equal(gate.isBusy(), true);
+  assert.equal(gate.current(), 'slow');
+  const second = await gate.run({ action: 'other', apply: false });
+  assert.equal(second.ok, false);
+  assert.equal(second.busy, true);
+  assert.match(second.reason, /maintenance already running: slow/);
+  assert.equal(gate.isBusy(), true);
+  release();
+  assert.deepEqual(await first, { ok: true, text: 'slow' });
+  assert.equal(gate.isBusy(), false);
+  assert.equal(maxActive, 1, 'the second call never reached the runner');
+  assert.deepEqual(transitions, ['slow', null]);
+
+  const failing = createMaintenanceGate(async () => { throw new Error('boom'); });
+  const failed = await failing.run({ action: 'x' });
+  assert.equal(failed.ok, false);
+  assert.match(failed.reason, /boom/);
+  assert.equal(failing.isBusy(), false, 'a throwing runner still releases the gate');
+});
+
+await checkAsync('capture defers while maintenance runs and keeps every event', async () => {
+  let paused = false;
+  const captured = [];
+  const stub = {
+    ready: true,
+    capture(_header, events) {
+      captured.push(events.map((event) => event.seq));
+      return { captured: 0 };
+    },
+  };
+  const loop = createCaptureLoop({ ctx: {}, store: stub, logger: {}, noteFailure: () => {}, isPaused: () => paused });
+  loop.absorb({ id: 'session-pause', header: { id: 'session-pause' } }, { type: 'user/message', seq: 1, time: 1000 });
+  paused = true;
+  loop.flushPending();
+  assert.equal(captured.length, 0, 'nothing is written while the maintenance gate is busy');
+  paused = false;
+  loop.flushPending();
+  assert.deepEqual(captured, [[1]], 'the buffered event survives until the gate releases');
+  loop.stop();
+  assert.equal(captured.length, 1, 'no duplicate flush');
+});
+
+await checkAsync('maintenance tools go through the injected off-thread runner', async () => {
+  const dir = makeTempDir('dsh-lcm-maint-tool-');
+  const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
+  local.init();
+  try {
+    const calls = [];
+    let reply = { ok: true, text: 'done' };
+    const tools = buildTools({
+      store: local,
+      ensureCaptured: async () => {},
+      config: local.config,
+      runMaintenanceTask: async (options) => {
+        calls.push(options);
+        return reply;
+      },
+    });
+    const byName = (name) => tools.find((tool) => tool.name === name);
+    assert.equal(await byName('lcm_compact').execute({ apply: false, limit: 3 }), 'done');
+    assert.equal(calls.at(-1).action, 'compact');
+    assert.equal(calls.at(-1).apply, false);
+    assert.equal(calls.at(-1).limit, 3);
+    await byName('lcm_doctor').execute({ apply: false, integrity: true, reindex: true });
+    assert.equal(calls.at(-1).action, 'doctor');
+    assert.equal(calls.at(-1).integrity, true);
+    assert.equal(calls.at(-1).reindex, true);
+    reply = { ok: false, busy: true, reason: 'maintenance already running: compact' };
+    assert.match(await byName('lcm_blob_gc').execute({ apply: true }), /maintenance already running/);
+    assert.equal(calls.at(-1).action, 'gc');
+  } finally {
+    local.close();
+  }
+});
+
+check('doctor can run the structural quick_check', () => {
+  const dir = makeTempDir('dsh-lcm-doctor-integrity-');
+  const local = new LcmStore({ config: resolveConfig({ storeDir: dir }, { homeDir: dir }), logger });
+  local.init();
+  try {
+    local.capture({ ...header, id: 'session-integrity' }, [
+      {
+        type: 'user/message',
+        seq: 1,
+        time: 1000,
+        data: { id: 'integrity-u1', role: 'user', content: [{ type: 'text', text: 'integrity probe' }], source: { kind: 'user' } },
+      },
+    ]);
+    const text = local.runDoctor({ integrity: true });
+    assert.match(text, /^integrity=ok$/m, `doctor did not report integrity=ok:\n${text}`);
+  } finally {
+    local.close();
+  }
 });
 
 process.stdout.write(failures === 0 ? '\nall checks passed\n' : `\n${failures} check(s) failed\n`);
