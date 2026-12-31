@@ -67,7 +67,7 @@ FTS 合计约 696 MiB，其中 `_content` 副本约 192 MiB —— 这是下一�
 
 ## 维护动作在 worker 里
 
-`doctor` 的 `PRAGMA quick_check` 在这份快照上耗时 13.5 s；它在 worker 里跑的同时，主线程 5 ms 定时器最大间隔 **36.6 ms**。`compact` 的 `VACUUM` 走同一个 worker 闸门，不再占主线程。
+`doctor` 的 `PRAGMA quick_check` 在这份快照上耗时 13.5 s；它在 worker 里跑的同时，主线程 5 ms 定时器最大间隔 **36.6 ms**。`compact apply` 在同一份快照（1,176.2 MiB 副本）上实测：worker 墙钟 **9.9 s**（prune 148 个事件、`vacuum=ok`），同时主线程 5 ms 定时器最大间隔 **27.5 ms**。
 
 ## 连接参数（`lib/db.js`）
 

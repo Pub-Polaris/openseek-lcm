@@ -602,11 +602,15 @@ await checkAsync('retention tools ignore a sessionID argument: they scope to the
 
 // ------------------------------------------------------------------ routes
 
-function fakeRequest({ method = 'GET', headers = {}, body } = {}) {
+function fakeRequest({ method = 'GET', headers = {}, body, forbidBody = false } = {}) {
   return {
     method,
     headers: { host: '127.0.0.1:19387', ...headers },
     async *[Symbol.asyncIterator]() {
+      // Guard-before-body proof: a request whose body must never be read throws
+      // if a handler consumes it, so moving a guard behind readJsonBody turns
+      // the 403 assertions below red (an uncaught throw is not a 403).
+      if (forbidBody) throw new Error('request body was read before the guard');
       if (body !== undefined) yield Buffer.from(JSON.stringify(body));
     },
   };
@@ -638,16 +642,20 @@ await checkAsync('both routes are registered and refuse a foreign caller', async
   routeFor('/openseek-lcm/maintenance');
 
   const foreign = fakeResponse();
-  await routeFor('/openseek-lcm/source').handler(fakeRequest({ headers: { host: 'evil.example:80' } }), foreign);
+  await routeFor('/openseek-lcm/source').handler(
+    fakeRequest({ headers: { host: 'evil.example:80' }, forbidBody: true }),
+    foreign,
+  );
   assert.equal(foreign.out.status, 403, 'a non-loopback host is refused');
   assert.match(foreign.out.body, /not loopback/);
 
   const cross = fakeResponse();
   await routeFor('/openseek-lcm/maintenance').handler(
-    fakeRequest({ method: 'POST', headers: { 'sec-fetch-site': 'cross-site' }, body: { action: 'doctor', apply: false } }),
+    fakeRequest({ method: 'POST', headers: { 'sec-fetch-site': 'cross-site' }, forbidBody: true }),
     cross,
   );
   assert.equal(cross.out.status, 403, 'a cross-site POST is refused');
+  assert.match(cross.out.body, /cross-site request/i, 'the refusal explains itself');
 });
 
 await checkAsync('the source route answers a same-origin GET', async () => {
