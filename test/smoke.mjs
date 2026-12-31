@@ -32,6 +32,7 @@ import { LcmStore } from '../lib/store.js';
 import { buildTools } from '../lib/tools.js';
 import { cosine, cosineStored, fingerprintOf, packVector, unpackVector } from '../lib/vectors.js';
 import { buildFtsQuery, buildSnippet, explodeForIndex, gramsOf, hashContent, headTail, runsOf, truncate, unindexableRuns } from '../lib/text.js';
+import { readOverlayStoreDir, relocateArchive, rewriteOverlayStoreDir } from '../scripts/relocate-archive.mjs';
 import { makeTempDir } from './helpers/temp.mjs';
 
 const dir = makeTempDir('dsh-lcm-smoke-');
@@ -3211,6 +3212,100 @@ check('relative links in the shipped docs resolve', () => {
     }
   }
   assert.deepEqual(dead, [], `dead relative links:\n${dead.join('\n')}`);
+});
+
+await checkAsync('relocate-archive copies a consistent archive and switches the overlay', async () => {
+  const dir = makeTempDir('dsh-lcm-relocate-');
+  const from = path.join(dir, 'from');
+  const to = path.join(dir, 'to');
+  const config = path.join(dir, 'cordis.patch.yml');
+  fs.mkdirSync(from, { recursive: true });
+  const local = new LcmStore({ config: resolveConfig({ storeDir: from }, { homeDir: dir }), logger });
+  local.init();
+  local.capture({ ...header, id: 'session-relocate' }, [
+    {
+      type: 'user/message',
+      seq: 1,
+      time: 1000,
+      data: { id: 'rel-u1', role: 'user', content: [{ type: 'text', text: 'RELOCATEMARKER body' }], source: { kind: 'user' } },
+    },
+  ]);
+  const sourceCounts = {};
+  for (const table of ['sessions', 'messages', 'summary_nodes', 'artifacts', 'artifact_blobs', 'events']) {
+    sourceCounts[table] = local.get(`SELECT COUNT(*) AS n FROM ${table}`).n;
+  }
+  local.close();
+  assert.ok(fs.statSync(path.join(from, 'lcm.db')).size > 0);
+  assert.ok(!(fs.existsSync(path.join(from, 'lcm.db-wal')) && fs.statSync(path.join(from, 'lcm.db-wal')).size > 0), 'closed source has no non-empty WAL');
+
+  fs.writeFileSync(
+    config,
+    ['- id: lcm', '  name: openseek-lcm', '  config:', "    storeDir: 'G:/old/place'", '    source:', '      allowModeSwitch: true', '- id: other', '  name: other-plugin', ''].join('\n'),
+    'utf8',
+  );
+  const before = fs.readFileSync(config, 'utf8');
+  assert.equal(readOverlayStoreDir(before), 'G:/old/place');
+
+  const dry = await relocateArchive({ from, to, config, apply: false });
+  assert.equal(dry.dryRun, true);
+  assert.equal(fs.existsSync(path.join(to, 'lcm.db')), false, 'a dry run creates nothing');
+  assert.equal(fs.readFileSync(config, 'utf8'), before, 'a dry run does not touch the overlay');
+
+  const logs = [];
+  const result = await relocateArchive({ from, to, config, apply: true, log: (line) => logs.push(line) });
+  assert.equal(result.ok, true);
+  assert.equal(result.db, path.join(to, 'lcm.db'));
+  for (const [table, count] of Object.entries(sourceCounts)) {
+    assert.equal(result.counts[table], count, `row count survives for ${table}`);
+  }
+  assert.ok(fs.existsSync(path.join(from, 'lcm.db')), 'the source database is kept as rollback');
+
+  const copy = new DatabaseSync(path.join(to, 'lcm.db'), { readOnly: true });
+  try {
+    const check = copy.prepare('PRAGMA integrity_check').get();
+    assert.equal(Object.values(check)[0], 'ok');
+    assert.equal(copy.prepare('SELECT COUNT(*) AS n FROM messages').get().n, sourceCounts.messages);
+  } finally {
+    copy.close();
+  }
+
+  const after = fs.readFileSync(config, 'utf8');
+  assert.equal(after.charCodeAt(0) === 0xfeff, false, 'overlay stays BOM-free');
+  assert.equal(after.includes('\r'), false, 'overlay keeps LF line endings');
+  assert.ok(after.includes(`storeDir: '${to.replace(/\\/g, '/')}'`), 'lcm storeDir points at the copy');
+  assert.ok(after.includes('- id: other\n  name: other-plugin'), 'other rows are untouched');
+  assert.equal(readOverlayStoreDir(after), to.replace(/\\/g, '/'));
+  assert.ok(fs.readdirSync(dir).some((name) => name.startsWith('cordis.patch.yml.bak-relocate-')), 'the overlay was backed up first');
+
+  // Refusals: UNC destination, same directory, existing target, non-empty WAL offline.
+  await assert.rejects(() => relocateArchive({ from, to: '//server/share/lcm' }), /local path|UNC/);
+  await assert.rejects(() => relocateArchive({ from, to: from }), /same directory/);
+  await assert.rejects(() => relocateArchive({ from, to }), /already has lcm\.db/);
+  fs.writeFileSync(path.join(from, 'lcm.db-wal'), 'unflushed');
+  await assert.rejects(() => relocateArchive({ from, to: path.join(dir, 'to2'), apply: true }), /non-empty lcm\.db-wal/);
+  fs.rmSync(path.join(from, 'lcm.db-wal'), { force: true });
+});
+
+check('overlay rewriting handles missing storeDir, missing config and bad shapes', () => {
+  const replaced = rewriteOverlayStoreDir(
+    "- id: lcm\n  name: openseek-lcm\n  config:\n    storeDir: '/old'\n    source:\n      allowModeSwitch: true\n- id: other\n",
+    'E:\\new\\dir',
+  );
+  assert.equal(replaced.replaced, true);
+  assert.ok(replaced.text.includes("    storeDir: 'E:/new/dir'\n    source:\n      allowModeSwitch: true\n"), 'nested keys stay intact');
+
+  const inserted = rewriteOverlayStoreDir(
+    '- id: lcm\n  name: openseek-lcm\n  config:\n    source:\n      allowModeSwitch: true\n',
+    'E:\\new\\dir',
+  );
+  assert.equal(inserted.replaced, false);
+  assert.ok(inserted.text.includes("  config:\n    storeDir: 'E:/new/dir'\n    source:"), 'storeDir joins the existing config block');
+
+  const noConfig = rewriteOverlayStoreDir('- id: lcm\n  name: openseek-lcm\n', 'E:\\x');
+  assert.ok(noConfig.text.includes("  config:\n    storeDir: 'E:/x'\n"), 'a missing config block is created');
+
+  assert.throws(() => rewriteOverlayStoreDir('- id: other\n  name: x\n', 'E:\\x'), /no `- id: lcm` row/);
+  assert.throws(() => rewriteOverlayStoreDir('\uFEFF- id: lcm\n', 'E:\\x'), /BOM/);
 });
 
 process.stdout.write(failures === 0 ? '\nall checks passed\n' : `\n${failures} check(s) failed\n`);

@@ -105,6 +105,7 @@ profile 里那一行的 spec 决定跑哪种代码：`link:<仓库>` 是本地�
 | [ROADMAP.md](ROADMAP.md) | 下一步计划、不做什么、验收标准 |
 | [docs/verification.md](docs/verification.md) | 三个套件、线上读数、清理顺序 |
 | [docs/limitations.md](docs/limitations.md) | 已知限制 |
+| [docs/archive-relocation.md](docs/archive-relocation.md) | 归档搬迁（换盘）与校验 |
 | [docs/upstream-9713.md](docs/upstream-9713.md) | 预留：一个对话一个目录 |
 
 文档目前只有中文。

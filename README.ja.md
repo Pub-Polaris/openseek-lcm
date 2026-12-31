@@ -100,6 +100,7 @@ plugin_manager { action: install_bundle, target: "openseek-lcm" }
 | [docs/mapping.md](docs/mapping.md) | OpenCode の拡張点 → Harness の相当物 |
 | [docs/verification.md](docs/verification.md) | 3 つのスイート、実測値、整理の順序 |
 | [docs/limitations.md](docs/limitations.md) | 既知の制限 |
+| [docs/archive-relocation.md](docs/archive-relocation.md) | アーカイブの別ドライブへの移設と検証 |
 | [docs/upstream-9713.md](docs/upstream-9713.md) | 予約: 1 会話につき 1 ディレクトリ |
 
 `docs/` は今のところ中国語のみです。
