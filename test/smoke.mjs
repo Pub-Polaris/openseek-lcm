@@ -15,9 +15,10 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 
-import { assertLocalStoreDir, resolveConfig, resolveHomeDir } from '../lib/config.js';
+import { assertLocalStoreDir, DEFAULT_CONFIG, resolveConfig, resolveHomeDir } from '../lib/config.js';
 import { SCHEMA_VERSION, openArchive, readMeta, writeMeta } from '../lib/db.js';
 import { isInjectedSourceKind } from '../lib/messages.js';
 import { compilePrivacy } from '../lib/privacy.js';
@@ -3170,6 +3171,46 @@ check('a stale session id in the FTS shadow table cannot hide a hit', () => {
   } finally {
     local.close();
   }
+});
+
+function flatConfigKeys(value, prefix = '') {
+  const keys = [];
+  for (const [key, child] of Object.entries(value)) {
+    const full = prefix ? `${prefix}.${key}` : key;
+    if (child && typeof child === 'object' && !Array.isArray(child)) keys.push(...flatConfigKeys(child, full));
+    else keys.push(full);
+  }
+  return keys;
+}
+
+check('docs/config.md documents every DEFAULT_CONFIG key by its full path', () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const doc = fs.readFileSync(path.join(repoRoot, 'docs', 'config.md'), 'utf8');
+  const missing = flatConfigKeys(DEFAULT_CONFIG).filter((key) => !doc.includes(`\`${key}\``));
+  assert.deepEqual(missing, [], `docs/config.md is missing: ${missing.join(', ')}`);
+});
+
+check('relative links in the shipped docs resolve', () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const docsDir = path.join(repoRoot, 'docs');
+  const files = [
+    path.join(repoRoot, 'ROADMAP.md'),
+    ...fs.readdirSync(repoRoot).filter((name) => /^README.*\.md$/i.test(name)).map((name) => path.join(repoRoot, name)),
+    ...fs.readdirSync(docsDir).filter((name) => name.endsWith('.md')).map((name) => path.join(docsDir, name)),
+  ];
+  const dead = [];
+  for (const file of files) {
+    const text = fs.readFileSync(file, 'utf8');
+    for (const match of text.matchAll(/\]\(([^)\s]+)\)/g)) {
+      const target = match[1];
+      if (!target || /^(https?:|mailto:|#)/i.test(target)) continue;
+      const clean = target.split('#')[0];
+      if (!clean) continue;
+      const resolved = path.resolve(path.dirname(file), decodeURIComponent(clean));
+      if (!fs.existsSync(resolved)) dead.push(`${path.relative(repoRoot, file)} -> ${clean}`);
+    }
+  }
+  assert.deepEqual(dead, [], `dead relative links:\n${dead.join('\n')}`);
 });
 
 process.stdout.write(failures === 0 ? '\nall checks passed\n' : `\n${failures} check(s) failed\n`);

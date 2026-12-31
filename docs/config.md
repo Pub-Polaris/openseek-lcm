@@ -11,9 +11,9 @@
 | `automaticRetrieval.enabled` | `false` | 是否启用基于相似度的逐轮召回（默认关闭）。确定性的压缩指针与 resume note 不依赖它。 |
 | `automaticRetrieval.maxChars` | `900` | 注入的召回文本硬上限。 |
 | `automaticRetrieval.minTokens` | `2` | 触发召回所需的最少查询词数。 |
-| `automaticRetrieval.maxMessageHits` / `maxSummaryHits` / `maxArtifactHits` | `2` / `1` / `1` | 各类别的配额。 |
+| `automaticRetrieval.maxMessageHits` / `automaticRetrieval.maxSummaryHits` / `automaticRetrieval.maxArtifactHits` | `2` / `1` / `1` | 各类别的配额。 |
 | `automaticRetrieval.scopeOrder` | `[session, root, worktree]` | 逐级放大的阶梯，从最便宜的 scope 开始。 |
-| `automaticRetrieval.scopeBudgets` | `{session:16, root:12, worktree:8, all:6}` | 每个 scope 的候选预算。 |
+| `automaticRetrieval.scopeBudgets.session` / `automaticRetrieval.scopeBudgets.root` / `automaticRetrieval.scopeBudgets.worktree` / `automaticRetrieval.scopeBudgets.all` | `16` / `12` / `8` / `6` | 每个 scope 的候选预算。 |
 | `automaticRetrieval.stop.targetHits` | `3` | 选够这么多命中即停止。 |
 | `freshTailMessages` | `10` | 不参与召回的最新消息数（模型本来就看得见）。 |
 | `summary.minMessagesForTransform` | `16` | 构建摘要树前所需的已归档消息数。 |
@@ -36,15 +36,19 @@
 | `privacy.redactCredentials` | `true` | 额外套用内置的凭据形状（`sk-…`、`gh?__…`、JWT、`password: …`）。归档比会话活得久，落在里面的 token 会被再次召回，所以默认开。 |
 | `source.allowModeSwitch` | `true` | 设置页那条路由是否允许切换/重装。置 `false` 只能看。 |
 | `source.allowUnmerged` | `false` | 允许安装**未合并进 main** 的分支头。默认只认已合并的提交；打开等于接受供应链风险。 |
+| `source.repoDir` | — | 本地检出的路径。未设置时用插件自身目录；npm 安装下它不是 git 仓库，设置页的本地切换与 GitHub 分支安装都不可用。 |
 | `search.confidenceBuckets` | `[]` | 分数分桶，如 `[{min:400,label:high}]`。默认空：桶边界是在某一台机器上量出来的，写成默认等于把一份经验当通用常量。空值时结果只有 `prov=`，没有 `conf=`。 |
 | `embeddings.enabled` | `false` | 摘要树的语义补位。默认关：拿不到嵌入服务时行为与今天完全一致。 |
 | `embeddings.service` | `embeddings` | 提供 `embed()` 的 Cordis 服务名。运行时 `ctx.get()` 取，不写进 `inject`（否则服务缺失会让插件整体不加载）。 |
 | `embeddings.dim` | `768` | 与向量行匹配用；`model` 名是回声，不作判据。 |
+| `embeddings.target` | `summaries` | 向量嵌入的目标。目前只实现 `summaries`；其他值仍按 `summaries` 处理。 |
+| `embeddings.batchSize` | `32` | 每轮为摘要树补向量时取多少个节点。 |
 | `embeddings.minSimilarity` | `0.35` | 低于此余弦值的候选丢弃。 |
 | `embeddings.maxSemanticCandidates` | `20` | 每次查询最多并入多少条语义候选。 |
 | `search.artifactFallback` | `auto` | 正文被外移成 artifact 的消息怎么搜。`auto`：索引路径候选少于 3 条时直接扫 blob 正文（本机实测 145 ms / 77.7 M 字符），命中标注 `via=artifact-body`；`always`：每次搜索都扫；`off`：只搜索引。 |
 | `capture.includeSystemMessages` | `false` | 是否归档 system 角色的消息。 |
-| `scopeDefaults` | `{ grep: 'session', describe: 'session' }` | `lcm_grep` / `lcm_describe` 不传 scope 时的默认作用域。 |
+| `scopeDefaults.grep` | `session` | `lcm_grep` 不传 scope 时的默认作用域。 |
+| `scopeDefaults.describe` | `session` | `lcm_describe` 不传 scope 时的默认作用域。 |
 | `summary.strategy` | `deterministic-v3` | 摘要算法。 |
 | `summary.perMessageBudget` | `110` | 生成摘要时每条消息保留的字符预算。 |
 | `partCharBudget` | `160` | 消息各 part 被截断到的字符上限。 |
