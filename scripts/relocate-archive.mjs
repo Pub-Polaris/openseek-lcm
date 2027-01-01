@@ -204,14 +204,29 @@ export async function relocateArchive(options) {
     configText = readFileSync(configPath, 'utf8');
   }
 
+  // Validate the raw input, before `path.resolve`: on POSIX a leading `//` is
+  // collapsed to `/`, which would let a UNC-shaped destination bypass the
+  // `assertLocalStoreDir` refusal below. Windows keeps the double slash, so only
+  // the Linux CI run exposed the inconsistency.
+  const checkRawLocal = (label, value) => {
+    try {
+      assertLocalStoreDir(value);
+    } catch (error) {
+      fail(`${label}: ${error.message}`);
+    }
+  };
+  if (options.from) checkRawLocal('source', options.from);
   let fromDir = options.from ? path.resolve(options.from) : undefined;
   if (!fromDir) {
     const configured = configText !== undefined ? readOverlayStoreDir(configText) : undefined;
-    if (configured) fromDir = path.resolve(configured);
-    else if (configText === undefined) fromDir = defaultFromDir();
+    if (configured) {
+      checkRawLocal('source', configured);
+      fromDir = path.resolve(configured);
+    } else if (configText === undefined) fromDir = defaultFromDir();
     else fail('--from is required when the overlay has no storeDir for the lcm row');
   }
   if (!options.to) fail('--to is required');
+  checkRawLocal('destination', options.to);
   const toDir = path.resolve(options.to);
 
   for (const [label, dir] of [['source', fromDir], ['destination', toDir]]) {
