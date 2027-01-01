@@ -50,7 +50,9 @@ recall_hit_rate=M/N      recall_window_messages=200
 
 ## 清理归档的正确顺序
 
-`lcm_doctor apply=true` 修派生层 → `lcm_pin_session` 固定必须保留的会话 → `lcm_retention_prune` 按阈值清掉陈旧会话 → `lcm_compact apply=true` 剪枝 + VACUUM。
+`lcm_doctor apply=true` 修派生层 → `lcm_pin_session` 固定必须保留的会话 → `lcm_retention_prune` 按阈值清掉陈旧会话 → `lcm_blob_gc apply=true` 分批回收孤儿 blob → `lcm_compact apply=true` 剪枝 + VACUUM。
+
+`reclaimed` 是 `db + wal + shm` 文件总大小的净变化。若没有真正删掉能释放页的数据，VACUUM 后仍可能是 `0 B`，这不是失败。compact 只剪 `turn/start`、`turn/end`、`compaction/summary`，不含 `compaction/start` / `compaction/end`；要看到文件缩小，先用保留策略或孤儿回收真正删掉数据，再压缩。设置页的孤儿回收可选每次 20 / 50 个，或一次清空全部合格项（分批，最多 5000 个）。
 
 一次实测（2026-10-08，旧归档）：按 2 天阈值清掉 12 个会话（−962 条消息、−283 个 artifact），随后 `lcm_compact apply=true` **一次回收 12.4 MiB**；清理前 42 个会话、12,527 条消息、104.9 MiB。
 

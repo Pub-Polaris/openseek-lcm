@@ -4,7 +4,7 @@
 
 | 键 | 默认值 | 含义 |
 |---|---|---|
-| `storeDir` | `<DSH_HOME>/storages/dsh-plugin-lcm` | 归档目录（DSH 的插件数据区）。**必须是本地路径** —— UNC（`\\server\share` 或 `//server/share`）会被拒绝，因为 SQLite 在网络文件系统上会损坏数据库。 |
+| `storeDir` | `<DSH_HOME>/storages/dsh-plugin-lcm` | 归档目录（DSH 的插件数据区），实际打开 `<storeDir>/lcm.db`。**必须是本地路径** —— UNC（`\\server\share` 或 `//server/share`）会被拒绝，因为 SQLite 在网络文件系统上会损坏数据库。设置页只读显示当前路径（默认 / 自定义）、DB / WAL 大小与 schema / 索引版本，不提供改路径入口；搬库先用 `scripts/relocate-archive.mjs` 复制、校验并改配置，再重启 DSH。直接改 `storeDir` 不会搬数据，只会在新位置打开空库。 |
 | `capture.enabled` | `true` | 捕获总开关。 |
 | `capture.includeToolResults` | `true` | 是否归档工具输出。 |
 | `capture.maxTextCharsPerMessage` | `60000` | 单条消息计入索引文本的上限。 |

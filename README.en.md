@@ -88,7 +88,9 @@ Thresholds pass straight through (`--staleSessionDays`, `--deletedSessionDays`, 
 
 The profile's dependency spec decides: `link:<checkout>` for a local checkout, `github:…#<branch>` for an installed copy. **Editing code only takes effect under `link:`.**
 
-Two entry points: the settings page (**Plugins → openseek-lcm branches**, which also shows the version), and `/lcm source`. A switch needs a restart.
+Two entry points: the settings page (**Plugins → openseek-lcm: version, archive & maintenance**), and `/lcm source`. The page shows the running checkout, branch and version; the archive path (default or custom `storeDir`), DB / WAL sizes and schema / index versions; and the effective capture, tools, automatic retrieval, default search scope, artifact fallback and retention settings. A switch needs a restart.
+
+The maintenance section has five independent actions (health check, rebuild index, orphan blobs, compact, retention), each labelled with its risk (read-only check, writes archive, deletes data). A two-part switch chooses **Preview (no writes)** or **Apply (writes archive)**; every Apply click asks again. Orphan GC can take 20 or 50 blobs per run, or drain all eligible blobs in batches (up to 5000). Results lead with a localized summary (how many were removed or remain, and why `reclaimed=0 B` is normal) and keep the raw technical text under a disclosure.
 
 ## Documentation
 

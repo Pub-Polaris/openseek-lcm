@@ -46,6 +46,7 @@ import { runMaintenanceOffThread } from './lib/maintenance/offthread.js';
 import { createMaintenanceGate } from './lib/maintenance/gate.js';
 import { messageOfEvent } from './lib/messages.js';
 import { isInjectedMessage, planRecall, resolveStepAgent } from './lib/recall.js';
+import { readSettingsSnapshot } from './lib/settings-snapshot.js';
 import { LcmStore } from './lib/store.js';
 import {
   checkInstallable,
@@ -518,6 +519,11 @@ export function apply(ctx, config) {
                 } catch {
                   heads = SOURCE_BRANCHES;
                 }
+                // The settings page is the only place a user sees where the
+                // archive lives and which effective switches are on. Report a
+                // small, non-secret snapshot rather than making them read the
+                // profile overlay (or guess from English maintenance output).
+                const snapshot = readSettingsSnapshot({ store, storeError, resolved, homeDir: resolveHomeDir() });
                 reply(200, {
                   ok: true,
                   // The absolute path of a link names the account and the checkout
@@ -541,6 +547,7 @@ export function apply(ctx, config) {
                   modes: SOURCE_MODES,
                   allowModeSwitch: resolved.source?.allowModeSwitch !== false,
                   allowUnmerged: resolved.source?.allowUnmerged === true,
+                  ...snapshot,
                 });
               } catch (error) {
                 reply(500, { ok: false, reason: String(error?.message ?? error) });
@@ -572,11 +579,17 @@ export function apply(ctx, config) {
                 const applied = body.apply === true;
                 // Off the host's event loop, under the single maintenance gate: the
                 // page's health check also asks for the structural quick_check.
-                const result = await runMaintenanceTask({
+                const task = {
                   action: body.action,
                   apply: applied,
                   integrity: body.action === 'doctor' ? true : body.integrity === true,
-                });
+                };
+                if (body.action === 'gc') {
+                  const requested = Number(body.limit);
+                  if (Number.isFinite(requested)) task.limit = Math.min(50, Math.max(1, Math.trunc(requested)));
+                  if (body.drain === true) task.drain = true;
+                }
+                const result = await runMaintenanceTask(task);
                 if (!result.ok) {
                   reply(result.busy ? 409 : 500, { ok: false, reason: result.reason });
                   return;

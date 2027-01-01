@@ -1372,9 +1372,13 @@ check('doctor reports and repairs search rows with no base row', () => {
 });
 
 check('compact previews then reclaims', () => {
-  assert.match(store.compact({ limit: 5 }), /Preview only/);
+  const preview = store.compact({ limit: 5 });
+  assert.match(preview, /Preview only/);
+  assert.match(preview, /free_pages_before=\d+/, 'a preview must show the free-page pool before compacting');
   const applied = store.compact({ apply: true, limit: 5 });
+  assert.match(applied, /free_pages_before=\d+/, 'the applied report keeps the before reading');
   assert.match(applied, /db_bytes_after=\d+/);
+  assert.match(applied, /free_pages_after=\d+/, 'the applied report shows the free pages after VACUUM');
 });
 
 check('lcm_compact clears an event backlog larger than one page', () => {
@@ -2040,6 +2044,57 @@ check('a zero grace period collects the batch it just stamped', () => {
     assert.equal(local.get('SELECT 1 AS present FROM artifact_blobs WHERE content_hash = ?', hash), undefined);
   } finally {
     local.close();
+  }
+});
+
+check('orphan GC reports remaining work and can drain a backlog in batches', () => {
+  // A settings-page run used to delete at most one page (20 by default) and never
+  // say how many eligible orphans were left. The next click then looked identical,
+  // which read as "the button does nothing". `eligible_remaining` makes progress
+  // visible, and `drain` is an explicit opt-in to work through the eligible set.
+  const { store: local, dir: drainDir } = tempStore('gc-drain');
+  try {
+    const old = Date.now() - 20 * 86_400_000;
+    for (let index = 0; index < 5; index += 1) {
+      local.run(
+        `INSERT INTO artifact_blobs (content_hash, content_text, char_count, created_at, orphaned_at)
+         VALUES (?, 'orphan body', 11, ?, ?)`,
+        `orphan-drain-${index}`,
+        old,
+        old,
+      );
+    }
+    const count = () => local.get('SELECT COUNT(*) AS n FROM artifact_blobs')?.n ?? 0;
+
+    const one = local.gcBlobs({ apply: true, limit: 1 });
+    assert.match(one, /^Deleted 1 orphaned/m, one);
+    assert.match(one, /^eligible_remaining=4$/m, one);
+    assert.doesNotMatch(one, /^batches=/m, 'a single-page run is not a batched drain');
+    assert.equal(count(), 4);
+
+    const preview = local.gcBlobs({ apply: false, limit: 1 });
+    assert.match(preview, /^Previewing 1 orphaned/m, preview);
+    assert.match(preview, /^eligible_remaining=4$/m, 'a preview must not count its sample as deleted');
+    assert.equal(count(), 4, 'a preview deleted an orphan');
+
+    const capped = local.gcBlobs({ apply: true, limit: 1, drain: true, drainMax: 2 });
+    assert.match(capped, /^Deleted 2 orphaned/m, capped);
+    assert.match(capped, /^batches=2$/m, capped);
+    assert.match(capped, /^eligible_remaining=2$/m, capped);
+    assert.equal(count(), 2, 'drainMax must stop the loop after two batches');
+
+    const drained = local.gcBlobs({ apply: true, limit: 1, drain: true });
+    assert.match(drained, /^Deleted 2 orphaned/m, drained);
+    assert.match(drained, /^batches=2$/m, drained);
+    assert.match(drained, /^eligible_remaining=0$/m, drained);
+    assert.equal(count(), 0, 'drain left eligible orphans behind');
+
+    const empty = local.gcBlobs({ apply: true, limit: 1 });
+    assert.match(empty, /^No orphaned artifact blobs/m, empty);
+    assert.match(empty, /^eligible_remaining=0$/m, empty);
+  } finally {
+    local.close();
+    fs.rmSync(drainDir, { recursive: true, force: true });
   }
 });
 
@@ -3131,12 +3186,37 @@ await checkAsync('maintenance runs off the event loop and returns the same text'
   const config = resolveConfig({ storeDir: dir }, { homeDir: dir });
   const seed = new LcmStore({ config, logger });
   seed.init();
+  const old = Date.now() - 20 * 86_400_000;
+  for (let index = 0; index < 3; index += 1) {
+    seed.run(
+      `INSERT INTO artifact_blobs (content_hash, content_text, char_count, created_at, orphaned_at)
+       VALUES (?, 'orphan body', 11, ?, ?)`,
+      `offthread-orphan-${index}`,
+      old,
+      old,
+    );
+  }
   seed.close?.();
   const result = await runMaintenanceOffThread({ config, action: 'doctor', apply: false });
   assert.equal(result.ok, true, result.reason);
   assert.match(result.text, /nothing to check|sessions=/, 'the worker returns the doctor report');
   const compact = await runMaintenanceOffThread({ config, action: 'compact', apply: false });
   assert.equal(compact.ok, true, compact.reason);
+  // Both `limit` and `drain` must survive the explicit options allowlist in the
+  // worker bridge; dropping either made the settings page's new controls inert.
+  const preview = await runMaintenanceOffThread({
+    config, action: 'gc', apply: false, limit: 2, drain: true,
+  });
+  assert.equal(preview.ok, true, preview.reason);
+  assert.match(preview.text, /^Previewing 2 orphaned/m, preview.text);
+  assert.match(preview.text, /^eligible_remaining=3$/m, preview.text);
+  const drained = await runMaintenanceOffThread({
+    config, action: 'gc', apply: true, limit: 1, drain: true,
+  });
+  assert.equal(drained.ok, true, drained.reason);
+  assert.match(drained.text, /^Deleted 3 orphaned/m, drained.text);
+  assert.match(drained.text, /^batches=3$/m, drained.text);
+  assert.match(drained.text, /^eligible_remaining=0$/m, drained.text);
 });
 
 await checkAsync('the index rule version is tracked apart from the schema', async () => {

@@ -14,10 +14,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 import { apply, inject, makeNoteFailure, name } from '../index.js';
 import { SCHEMA_VERSION } from '../lib/db.js';
 import { resolveStepAgent } from '../lib/recall.js';
+import { INDEX_VERSION } from '../lib/text.js';
 import { makeTempDir } from './helpers/temp.mjs';
 
 const dir = makeTempDir('dsh-lcm-plugin-');
@@ -665,6 +667,32 @@ await checkAsync('the source route answers a same-origin GET', async () => {
   assert.equal(response.out.status, 200);
   assert.equal(body.ok, true);
   assert.equal(typeof body.checkout, 'boolean');
+  // The settings page needs the archive location, its size and the effective
+  // switches without asking the user to parse the profile overlay.
+  assert.ok(body.archive && typeof body.archive === 'object', 'the source payload describes the archive');
+  assert.equal(path.resolve(body.archive.dir), path.resolve(dir));
+  assert.equal(path.basename(body.archive.path), 'lcm.db');
+  assert.equal(body.archive.isDefault, false, 'this suite configures a custom storeDir');
+  assert.ok(body.archive.dbBytes > 0, 'the archive file size is reported');
+  assert.equal(typeof body.archive.walBytes, 'number');
+  assert.equal(typeof body.archive.shmBytes, 'number');
+  assert.equal(
+    body.archive.totalBytes,
+    body.archive.dbBytes + body.archive.walBytes + body.archive.shmBytes,
+    'the archive size adds the database and its WAL sidecars',
+  );
+  assert.equal(body.archive.schemaVersion, SCHEMA_VERSION);
+  assert.equal(body.archive.searchIndexVersion, Number(INDEX_VERSION));
+  assert.equal(body.archive.openError, undefined);
+  assert.ok(body.config && typeof body.config === 'object', 'the source payload describes the effective config');
+  assert.equal(body.config.captureEnabled, true);
+  assert.equal(body.config.toolsEnabled, true);
+  assert.equal(body.config.automaticRetrieval, true, 'this suite opts into similarity retrieval');
+  assert.equal(body.config.grepScope, 'session');
+  assert.equal(body.config.artifactFallback, 'auto');
+  assert.equal(body.config.staleSessionDays, null, 'a disabled retention rule is reported as null');
+  assert.equal(body.config.deletedSessionDays, 30);
+  assert.equal(body.config.orphanBlobDays, 14);
   if (typeof body.spec === 'string' && body.spec.startsWith('link:')) {
     assert.equal(body.spec, 'link:<local checkout>', 'a link spec never carries the checkout path');
   }
@@ -683,6 +711,43 @@ await checkAsync('the maintenance route rejects GET, previews, and dispatches PO
   assert.equal(preview.ok, true);
   assert.equal(preview.applied, false);
   assert.equal(typeof preview.text, 'string');
+
+  // Seed one expired orphan so the route's new GC options are observable end to
+  // end: `limit` must bound the preview and `drain` must clear the eligible set.
+  const seed = new DatabaseSync(path.join(dir, 'lcm.db'));
+  try {
+    const old = Date.now() - 20 * 86_400_000;
+    seed.prepare(
+      `INSERT INTO artifact_blobs (content_hash, content_text, char_count, created_at, orphaned_at)
+       VALUES (?, 'orphan body', 11, ?, ?)`,
+    ).run('plugin-route-orphan', old, old);
+  } finally {
+    seed.close();
+  }
+
+  const gcPreviewResponse = fakeResponse();
+  await route.handler(
+    fakeRequest({ method: 'POST', body: { action: 'gc', apply: false, limit: 1, drain: true } }),
+    gcPreviewResponse,
+  );
+  const gcPreview = JSON.parse(gcPreviewResponse.out.body);
+  assert.equal(gcPreviewResponse.out.status, 200, gcPreview.reason);
+  assert.equal(gcPreview.ok, true);
+  assert.match(gcPreview.text, /^Previewing 1 orphaned/m, gcPreview.text);
+  assert.match(gcPreview.text, /^eligible_remaining=1$/m, gcPreview.text);
+
+  const gcDrainResponse = fakeResponse();
+  await route.handler(
+    fakeRequest({ method: 'POST', body: { action: 'gc', apply: true, limit: 1, drain: true } }),
+    gcDrainResponse,
+  );
+  const gcDrain = JSON.parse(gcDrainResponse.out.body);
+  assert.equal(gcDrainResponse.out.status, 200, gcDrain.reason);
+  assert.equal(gcDrain.ok, true);
+  assert.equal(gcDrain.applied, true);
+  assert.match(gcDrain.text, /^Deleted 1 orphaned/m, gcDrain.text);
+  assert.match(gcDrain.text, /^batches=1$/m, gcDrain.text);
+  assert.match(gcDrain.text, /^eligible_remaining=0$/m, gcDrain.text);
 
   const badResponse = fakeResponse();
   await route.handler(fakeRequest({ method: 'POST', body: { action: 'bogus', apply: false } }), badResponse);
